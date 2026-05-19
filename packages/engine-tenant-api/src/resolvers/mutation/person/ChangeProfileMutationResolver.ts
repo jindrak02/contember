@@ -7,7 +7,7 @@ import {
 } from '../../../schema/index.js'
 import { GraphQLResolveInfo } from 'graphql'
 import { TenantResolverContext } from '../../TenantResolverContext.js'
-import { IdentityScope, PermissionActions, PersonManager, PersonQuery } from '../../../model/index.js'
+import { PermissionActions, PersonManager, PersonQuery } from '../../../model/index.js'
 import { createErrorResponse } from '../../errorUtils.js'
 
 export class ChangeProfileMutationResolver implements Pick<MutationResolvers, 'changeMyProfile' | 'changeProfile'> {
@@ -30,7 +30,6 @@ export class ChangeProfileMutationResolver implements Pick<MutationResolvers, 'c
 		}
 
 		await context.requireAccess({
-			scope: new IdentityScope(person.identity_id),
 			action: PermissionActions.PERSON_CHANGE_PROFILE(person.roles),
 			message: 'You are not allowed to change a profile',
 		})
