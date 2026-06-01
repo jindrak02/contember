@@ -1,7 +1,7 @@
 import { snapshotMigration } from './snapshot-factory.js'
 export default snapshotMigration(({ randomUuidFn }) => `
 CREATE DOMAIN "event_data_type" AS "text"
-	CONSTRAINT "event_data_type_check" CHECK ((VALUE = ANY (ARRAY['create'::"text", 'update'::"text", 'delete'::"text"])));
+	CONSTRAINT "event_data_type_check" CHECK ((VALUE = ANY (ARRAY['create'::"text", 'update'::"text", 'delete'::"text", 'truncate'::"text"])));
 CREATE DOMAIN "event_type" AS "text"
 	CONSTRAINT "event_type_check" CHECK ((VALUE = ANY (ARRAY['init'::"text", 'create'::"text", 'update'::"text", 'delete'::"text", 'run_migration'::"text"])));
 CREATE TYPE "schema_migration_type" AS ENUM (
@@ -110,8 +110,8 @@ $$;
 CREATE TABLE "event_data" (
     "id" "uuid" NOT NULL,
     "type" "event_data_type" NOT NULL,
-    "table_name" "text" NOT NULL,
-    "row_ids" "jsonb" NOT NULL,
+    "table_name" "text",
+    "row_ids" "jsonb",
     "values" "jsonb",
     "created_at" timestamp with time zone DEFAULT "clock_timestamp"() NOT NULL,
     "schema_id" integer NOT NULL,
