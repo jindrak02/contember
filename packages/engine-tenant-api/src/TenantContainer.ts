@@ -27,6 +27,7 @@ import {
 	PermissionContextFactory,
 	PermissionsFactory,
 	PersonAccessManager,
+	PersonIdentityProviderManager,
 	PersonManager,
 	ProjectInitializer,
 	ProjectManager,
@@ -53,6 +54,7 @@ import {
 	CreateProjectMutationResolver,
 	DisableApiKeyMutationResolver,
 	DisableIDPMutationResolver,
+	DisconnectMyIdentityProviderMutationResolver,
 	EnableIDPMutationResolver,
 	IdentityGlobalRolesMutationResolver,
 	IdentityTypeResolver,
@@ -61,6 +63,7 @@ import {
 	MailTemplateMutationResolver,
 	MeQueryResolver,
 	OtpMutationResolver,
+	PersonIdentityProvidersQueryResolver,
 	PersonQueryResolver,
 	ProjectMembersQueryResolver,
 	ProjectQueryResolver,
@@ -201,6 +204,7 @@ export class TenantContainerFactory {
 			})
 			.addService('idpSignInManager', ({ apiKeyManager, idpRegistry }) => new IDPSignInManager(apiKeyManager, idpRegistry))
 			.addService('idpManager', ({ idpRegistry }) => new IDPManager(idpRegistry))
+			.addService('personIdentityProviderManager', () => new PersonIdentityProviderManager())
 			.addService('otpAuthenticator', ({ providers }) => new OtpAuthenticator(providers))
 			.addService('signInManager', ({ apiKeyManager, providers, otpAuthenticator }) => new SignInManager(apiKeyManager, providers, otpAuthenticator))
 			.addService('membershipValidator', ({ projectSchemaResolver }) => new MembershipValidator(projectSchemaResolver))
@@ -230,6 +234,10 @@ export class TenantContainerFactory {
 			.addService('meQueryResolver', () => new MeQueryResolver())
 			.addService('personQueryResolver', ({ personManager }) => new PersonQueryResolver(personManager))
 			.addService('idpQueryResolver', ({ idpManager }) => new IDPQueryResolver(idpManager))
+			.addService(
+				'personIdentityProvidersQueryResolver',
+				({ personIdentityProviderManager }) => new PersonIdentityProvidersQueryResolver(personIdentityProviderManager),
+			)
 			.addService('projectQueryResolver', ({ projectManager }) => new ProjectQueryResolver(projectManager))
 			.addService(
 				'projectMembersQueryResolver',
@@ -289,6 +297,10 @@ export class TenantContainerFactory {
 			.addService('updateIdpMutationResolver', ({ idpManager }) => new UpdateIDPMutationResolver(idpManager))
 			.addService('disableIdpMutationResolver', ({ idpManager }) => new DisableIDPMutationResolver(idpManager))
 			.addService('enableIdpMutationResolver', ({ idpManager }) => new EnableIDPMutationResolver(idpManager))
+			.addService(
+				'disconnectMyIdentityProviderMutationResolver',
+				({ personIdentityProviderManager }) => new DisconnectMyIdentityProviderMutationResolver(personIdentityProviderManager),
+			)
 			.addService('createProjectMutationResolver', ({ projectManager }) => new CreateProjectMutationResolver(projectManager))
 			.addService(
 				'disablePersonMutationResolver',

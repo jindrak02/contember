@@ -25,6 +25,7 @@ export type AuthActionType =
 	| 'idp_update'
 	| 'idp_disable'
 	| 'idp_enable'
+	| 'idp_disconnect'
 	| 'project_create'
 	| 'project_update'
 	| 'project_secret_change'
