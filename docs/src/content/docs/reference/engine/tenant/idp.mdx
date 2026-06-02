@@ -209,6 +209,76 @@ The response `result.token` is the session API key — store it client-side and 
 
 Error codes: `INVALID_IDP_RESPONSE`, `IDP_VALIDATION_FAILED`, `PERSON_NOT_FOUND`, `PERSON_DISABLED`, `PERSON_ALREADY_EXISTS`.
 
+## Managing your own IdP connections
+
+:::note[Available since 2.2]
+:::
+
+While the mutations above are aimed at administrators configuring identity providers, an authenticated person can also view and remove their *own* external IdP links. This is useful for a personal account-settings screen where users manage which third-party accounts are connected to their Contember identity.
+
+Both operations require an authenticated person and are allowed for the built-in `PERSON` role through dedicated permission actions — `person:listMyIdp` for the query and `person:disconnectMyIdp` for the mutation.
+
+### Listing your connections
+
+The `myIdentityProviders` query returns the external IdP connections of the currently authenticated person:
+
+```graphql
+query {
+	myIdentityProviders {
+		id
+		createdAt
+		externalIdentifier
+		identityProvider {
+			slug
+			type
+			disabledAt
+		}
+	}
+}
+```
+
+Each item describes a single connection:
+
+- `id` — the connection's identifier, useful for rendering a list in the UI.
+- `createdAt` — when the connection was established.
+- `externalIdentifier` — the user's identifier at the provider (the subject claim).
+- `identityProvider` — a public view of the provider the connection belongs to: its `slug`, `type`, and `disabledAt` (non-null when the provider has been temporarily disabled by an administrator).
+
+If the caller is not a person (for example, an API-key identity), the query returns an empty list.
+
+### Disconnecting a provider
+
+The `disconnectMyIdentityProvider` mutation removes one of the authenticated person's own external IdP connections, identified by the provider slug:
+
+```graphql
+mutation {
+	disconnectMyIdentityProvider(identityProvider: "oidc-provider") {
+		ok
+		error {
+			code
+			developerMessage
+		}
+	}
+}
+```
+
+The `identityProvider` field is the slug of the provider you want to disconnect. A person can only ever remove a connection that belongs to them.
+
+If the `ok` field in the response is `false`, you will find details in `error`. Possible error codes are:
+
+- `NOT_FOUND` — the person has no connection to the given identity provider.
+- `LAST_AUTH_METHOD` — disconnecting would remove the person's last remaining sign-in method (see below).
+
+### Lockout protection
+
+To prevent a person from accidentally locking themselves out of their account, the mutation refuses to remove a connection when it would leave the person with no way to sign in. A disconnect is rejected with the `LAST_AUTH_METHOD` error code when, after removal, the person would have **none** of the following:
+
+- a password set,
+- passwordless sign-in enabled, or
+- another usable IdP connection.
+
+A connection to a provider that has been disabled by an administrator (`identityProvider.disabledAt` is set) cannot be used to sign in, so it does **not** count as a usable remaining auth method. In other words, if your only other connection is to a disabled provider, you still cannot disconnect your last usable one — set up a password or another sign-in method first.
+
 ## Audit
 
 :::note[Available since 2.2]
@@ -222,5 +292,6 @@ Every IdP management call is recorded in the [audit log](/reference/engine/tenan
 | `updateIDP` | `idp_update` | `{before, after}` with configuration collapsed the same way |
 | `disableIDP` | `idp_disable` | `{identityProvider}` |
 | `enableIDP` | `idp_enable` | `{identityProvider}` |
+| `disconnectMyIdentityProvider` | `idp_disconnect` | `{slug}` |
 
 Sign-in attempts via IdP are recorded as `idp_login`.
