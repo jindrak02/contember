@@ -123,6 +123,39 @@ test('refuses to disconnect the only remaining sign-in method', async () => {
 	})
 })
 
+test('refuses to disconnect when the only remaining connection is to a disabled provider', async () => {
+	const personId = testUuid(1)
+	const connectionId = testUuid(2)
+	const disabledConnectionId = testUuid(3)
+	await executeTenantTest({
+		query: disconnectMyIdentityProviderMutation({ identityProvider: 'google' }),
+		executes: [
+			// no password and no passwordless -> the disabled idp connection cannot be used to sign in,
+			// so disconnecting the only usable provider would lock the person out
+			getPersonByIdentityForIdp({ identityId: authenticatedIdentityId, personId, passwordHash: null }),
+			...sqlTransaction(
+				getPersonIdentityProvidersSql({
+					personId,
+					response: [
+						{ id: connectionId, createdAt, externalIdentifier: 'ext-1', slug: 'google', type: 'oidc', disabledAt: null },
+						{ id: disabledConnectionId, createdAt, externalIdentifier: 'ext-2', slug: 'okta', type: 'oidc', disabledAt: createdAt },
+					],
+				}),
+			),
+		],
+		return: {
+			data: {
+				disconnectMyIdentityProvider: {
+					ok: false,
+					error: {
+						code: 'LAST_AUTH_METHOD',
+					},
+				},
+			},
+		},
+	})
+})
+
 test('returns NOT_FOUND when the person is not connected to the provider', async () => {
 	const personId = testUuid(1)
 	await executeTenantTest({

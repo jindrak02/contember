@@ -28,7 +28,9 @@ export class PersonIdentityProviderManager {
 
 			const hasPassword = person.password_hash !== null
 			const hasPasswordless = person.passwordless_enabled === true
-			const otherConnections = connections.filter(it => it.id !== connection.id)
+			// A connection to a disabled IdP cannot be used to sign in (see IDPSignInManager),
+			// so it does not count as a remaining usable auth method.
+			const otherConnections = connections.filter(it => it.id !== connection.id && it.identityProviderDisabledAt === null)
 			const wouldLockOut = !hasPassword && !hasPasswordless && otherConnections.length === 0
 			if (wouldLockOut) {
 				return new ResponseError(
