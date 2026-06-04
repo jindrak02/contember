@@ -1330,6 +1330,8 @@ export const signOutMutation: TenantApi.MutationFetcher<{
     readonly mutation?: ({
         readonly ok: boolean;
     } & {
+        readonly logoutUrl?: string;
+    } & {
         readonly error?: ({
             readonly code: TenantApi.SignOutErrorCode;
         } & {
