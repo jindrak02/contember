@@ -52,7 +52,9 @@ CREATE TYPE "auth_log_type" AS ENUM (
     'email_change_complete',
     'idp_session_revalidated',
     'idp_session_revoked',
-    'idp_session_revalidation_failed'
+    'idp_session_revalidation_failed',
+    'idp_logout_initiated',
+    'idp_backchannel_logout'
 );
 CREATE TYPE "config_policy" AS ENUM (
     'always',
