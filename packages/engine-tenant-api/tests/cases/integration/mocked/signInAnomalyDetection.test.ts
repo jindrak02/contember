@@ -1,0 +1,191 @@
+import { executeTenantTest } from '../../../src/testTenant.js'
+import { testUuid } from '../../../src/testUuid.js'
+import { selectMembershipsSql } from './sql/selectMembershipsSql.js'
+import { signInMutation } from './gql/signIn.js'
+import { getPersonByEmailSql } from './sql/getPersonByEmailSql.js'
+import { expect, test } from 'bun:test'
+import { createSessionKeySql } from './sql/createSessionKeySql.js'
+import { getIdentityProjectsSql } from './sql/getIdentityProjectsSql.js'
+import { getNextLoginAttemptSql } from './sql/getNextLoginAttemptSql.js'
+import { getConfigSql } from './sql/getConfigSql.js'
+import { getAuthPoliciesSql } from './sql/authPolicySql.js'
+import { getIdentityByIdSql } from './sql/getIdentityByIdSql.js'
+import { getLoginHistorySql } from './sql/loginHistorySql.js'
+import { getMailTemplateSql } from './sql/getMailTemplateSql.js'
+import { sendEmailOtpSql } from './sql/emailOtpSql.js'
+
+// Enabled anomaly policy (default thresholds): email >= 1, step-up >= 3.
+const anomalyConfig = getConfigSql({ login_anomaly_detection_enabled: true })
+
+const KNOWN_UA = 'Mozilla/5.0 (Macintosh)'
+// device_fingerprint stored for a prior login from the same browser. The test
+// providers' `hash` returns Buffer.from(value.toString()); the analyzer hex-encodes it.
+const KNOWN_FINGERPRINT = Buffer.from(KNOWN_UA).toString('hex')
+
+test('anomaly off by default: a new country does not add any queries (baseline path unchanged)', async () => {
+	const email = 'john@doe.com'
+	const password = '123'
+	const identityId = testUuid(2)
+	const personId = testUuid(7)
+	const projectId = testUuid(10)
+	const apiKeyId = testUuid(1)
+	await executeTenantTest({
+		// note: default getConfigSql → anomaly disabled. Empty ip keeps the per-IP
+		// rate limiter inert (it records on any non-empty key), matching the other
+		// sign-in tests; the anomaly IP-prefix signal is unit-tested separately.
+		query: signInMutation({ email, password }),
+		httpInfo: { userAgent: KNOWN_UA, geoCountry: 'US' },
+		executes: [
+			getConfigSql(),
+			getNextLoginAttemptSql(email),
+			getPersonByEmailSql({ email, response: { personId, identityId, password, roles: [] } }),
+			getAuthPoliciesSql(),
+			getConfigSql(),
+			getIdentityByIdSql({ identityId }),
+			getAuthPoliciesSql(),
+			createSessionKeySql({ apiKeyId, identityId, userAgent: KNOWN_UA }),
+			getIdentityProjectsSql({ identityId, projectId }),
+			selectMembershipsSql({ identityId, projectId, membershipsResponse: [] }),
+		],
+		return: {
+			data: { signIn: { ok: true, errors: [], result: { token: '0000000000000000000000000000000000000000' } } },
+		},
+		expectedAuthLog: {
+			type: 'login',
+			response: expect.objectContaining({ ok: true }),
+		},
+	})
+})
+
+test('anomaly on, new device only (medium): sends UNUSUAL_LOGIN email, still signs in', async () => {
+	const email = 'john@doe.com'
+	const password = '123'
+	const identityId = testUuid(2)
+	const personId = testUuid(7)
+	const projectId = testUuid(10)
+	const apiKeyId = testUuid(1)
+	await executeTenantTest({
+		query: signInMutation({ email, password }),
+		httpInfo: { userAgent: 'Mozilla/5.0 (NewBrowser)', geoCountry: 'CZ' },
+		executes: [
+			anomalyConfig,
+			getNextLoginAttemptSql(email),
+			getPersonByEmailSql({ email, response: { personId, identityId, password, roles: [] } }),
+			// enforceMfaEnrollment (no policies → inert, single query)
+			getAuthPoliciesSql(),
+			// applyRiskPolicy: history (same country, different device → medium 2) then email
+			getLoginHistorySql({ personId, rows: [{ geoCountry: 'CZ', deviceFingerprint: KNOWN_FINGERPRINT, ip: '10.0.0.5' }] }),
+			getMailTemplateSql({ type: 'unusualLogin', projectId: null }),
+			getMailTemplateSql({ type: 'unusualLogin', projectId: null }),
+			// createSessionApiKey (A19 session-policy queries)
+			anomalyConfig,
+			getIdentityByIdSql({ identityId }),
+			getAuthPoliciesSql(),
+			createSessionKeySql({ apiKeyId, identityId, userAgent: 'Mozilla/5.0 (NewBrowser)' }),
+			getIdentityProjectsSql({ identityId, projectId }),
+			selectMembershipsSql({ identityId, projectId, membershipsResponse: [] }),
+		],
+		return: {
+			data: {
+				signIn: {
+					ok: true,
+					errors: [],
+					result: { token: '0000000000000000000000000000000000000000' },
+				},
+			},
+		},
+		sentMails: [{ subject: 'Unusual sign-in to your account' }],
+		expectedAuthLog: [
+			{ type: 'login', response: expect.objectContaining({ ok: true }) },
+			expect.objectContaining({
+				type: 'unusual_login_detected',
+				personId,
+				eventData: { score: 2, reasons: ['new_device'] },
+				response: expect.objectContaining({ ok: true }),
+			}),
+		],
+	})
+})
+
+test('anomaly on, new country (high): requires step-up, dispatches email OTP, returns OTP_REQUIRED', async () => {
+	const email = 'john@doe.com'
+	const password = '123'
+	const identityId = testUuid(2)
+	const personId = testUuid(7)
+	await executeTenantTest({
+		query: signInMutation({ email, password }),
+		httpInfo: { userAgent: KNOWN_UA, geoCountry: 'US' },
+		executes: [
+			anomalyConfig,
+			getNextLoginAttemptSql(email),
+			getPersonByEmailSql({ email, response: { personId, identityId, password, roles: [] } }),
+			// enforceMfaEnrollment (no policies → inert, single query)
+			getAuthPoliciesSql(),
+			// history: previously only ever seen in CZ → US is a new country (high, 3) → step-up.
+			getLoginHistorySql({ personId, rows: [{ geoCountry: 'CZ', deviceFingerprint: KNOWN_FINGERPRINT, ip: '10.0.0.5' }] }),
+			// step-up reuses the email-OTP channel; sendCode is rate-limited via the passed config.
+			// No session is created (OTP_REQUIRED), so no A19 queries follow.
+			...sendEmailOtpSql({ personId, rateLimitEventId: testUuid(1), tokenId: testUuid(2) }),
+			getMailTemplateSql({ type: 'emailOtp', projectId: null }),
+			getMailTemplateSql({ type: 'emailOtp', projectId: null }),
+		],
+		return: {
+			data: { signIn: { ok: false, errors: [{ code: 'OTP_REQUIRED' }], result: null } },
+		},
+		sentMails: [{ subject: 'Your verification code' }],
+		expectedAuthLog: [
+			{ type: 'login', response: expect.objectContaining({ ok: false }) },
+			// step-up reuses the email-OTP channel, so the existing email_otp_sent audit fires too.
+			expect.objectContaining({
+				type: 'email_otp_sent',
+				response: expect.objectContaining({ ok: false }),
+			}),
+			expect.objectContaining({
+				type: 'unusual_login_detected',
+				eventData: { score: 3, reasons: ['new_country'] },
+				response: expect.objectContaining({ ok: false }),
+			}),
+			expect.objectContaining({
+				type: 'step_up_required',
+				eventData: { score: 3, reasons: ['new_country'] },
+				response: expect.objectContaining({ ok: false }),
+			}),
+		],
+	})
+})
+
+test('anomaly on, all signals match history: no email, no step-up, signs in cleanly', async () => {
+	const email = 'john@doe.com'
+	const password = '123'
+	const identityId = testUuid(2)
+	const personId = testUuid(7)
+	const projectId = testUuid(10)
+	const apiKeyId = testUuid(1)
+	await executeTenantTest({
+		query: signInMutation({ email, password }),
+		httpInfo: { userAgent: KNOWN_UA, geoCountry: 'CZ' },
+		executes: [
+			anomalyConfig,
+			getNextLoginAttemptSql(email),
+			getPersonByEmailSql({ email, response: { personId, identityId, password, roles: [] } }),
+			// enforceMfaEnrollment (no policies → inert, single query)
+			getAuthPoliciesSql(),
+			// same country, same device → score 0 → allow, no email.
+			getLoginHistorySql({ personId, rows: [{ geoCountry: 'CZ', deviceFingerprint: KNOWN_FINGERPRINT, ip: '10.0.0.5' }] }),
+			// createSessionApiKey (A19 session-policy queries)
+			anomalyConfig,
+			getIdentityByIdSql({ identityId }),
+			getAuthPoliciesSql(),
+			createSessionKeySql({ apiKeyId, identityId, userAgent: KNOWN_UA }),
+			getIdentityProjectsSql({ identityId, projectId }),
+			selectMembershipsSql({ identityId, projectId, membershipsResponse: [] }),
+		],
+		return: {
+			data: { signIn: { ok: true, errors: [], result: { token: '0000000000000000000000000000000000000000' } } },
+		},
+		expectedAuthLog: {
+			type: 'login',
+			response: expect.objectContaining({ ok: true }),
+		},
+	})
+})

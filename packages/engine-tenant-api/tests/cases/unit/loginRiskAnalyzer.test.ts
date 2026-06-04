@@ -1,0 +1,136 @@
+import { describe, expect, test } from 'bun:test'
+import crypto from 'node:crypto'
+import { ipPrefix, LoginRiskAnalyzer, PriorLogin, RiskWeight } from '../../../src/index.js'
+
+const hash = (value: crypto.BinaryLike, algo: string) => crypto.createHash(algo).update(value).digest()
+const analyzer = new LoginRiskAnalyzer(hash)
+
+const policy = (overrides: Partial<{ enabled: boolean; historySize: number; emailThreshold: number; stepUpThreshold: number }> = {}) => ({
+	enabled: true,
+	historySize: 10,
+	emailThreshold: 1,
+	stepUpThreshold: 3,
+	...overrides,
+})
+
+const prior = (overrides: Partial<PriorLogin> = {}): PriorLogin => ({
+	geoCountry: 'CZ',
+	deviceFingerprint: 'fp-known',
+	ip: '10.0.0.5',
+	...overrides,
+})
+
+describe('LoginRiskAnalyzer.fingerprint', () => {
+	test('hashes the user-agent deterministically', () => {
+		const ua = 'Mozilla/5.0 (X11; Linux x86_64)'
+		expect(analyzer.fingerprint(ua)).toBe(crypto.createHash('sha256').update(ua).digest('hex'))
+	})
+
+	test('returns null for absent/empty UA', () => {
+		expect(analyzer.fingerprint(undefined)).toBeNull()
+		expect(analyzer.fingerprint(null)).toBeNull()
+		expect(analyzer.fingerprint('')).toBeNull()
+	})
+})
+
+describe('ipPrefix', () => {
+	test('coarsens IPv4 to /24', () => {
+		expect(ipPrefix('203.0.113.42')).toBe('203.0.113.0/24')
+		// same /24, different host → same prefix → treated as known
+		expect(ipPrefix('203.0.113.1')).toBe(ipPrefix('203.0.113.200'))
+	})
+
+	test('different /24 yields a different prefix', () => {
+		expect(ipPrefix('203.0.113.1')).not.toBe(ipPrefix('203.0.99.1'))
+	})
+
+	test('coarsens IPv6 to /48', () => {
+		expect(ipPrefix('2001:db8:abcd:1234::1')).toBe('2001:db8:abcd::/48')
+	})
+
+	test('unwraps IPv4-mapped IPv6', () => {
+		expect(ipPrefix('::ffff:203.0.113.42')).toBe('203.0.113.0/24')
+	})
+
+	test('returns null for empty/null', () => {
+		expect(ipPrefix(null)).toBeNull()
+		expect(ipPrefix('')).toBeNull()
+		expect(ipPrefix('   ')).toBeNull()
+	})
+})
+
+describe('LoginRiskAnalyzer.score', () => {
+	test('no history → no signals, allow (first login is trusted)', () => {
+		const result = analyzer.score({ geoCountry: 'US', deviceFingerprint: 'fp-new', ip: '198.51.100.7' }, [], policy())
+		expect(result).toEqual({ score: 0, action: 'allow', reasons: [] })
+	})
+
+	test('all signals match a prior login → score 0, allow', () => {
+		const history = [prior()]
+		const result = analyzer.score({ geoCountry: 'CZ', deviceFingerprint: 'fp-known', ip: '10.0.0.99' }, history, policy())
+		expect(result.score).toBe(0)
+		expect(result.action).toBe('allow')
+		expect(result.reasons).toEqual([])
+	})
+
+	test('new country alone is high → step-up at default thresholds', () => {
+		const history = [prior()]
+		const result = analyzer.score({ geoCountry: 'US', deviceFingerprint: 'fp-known', ip: '10.0.0.5' }, history, policy())
+		expect(result.score).toBe(RiskWeight.newCountry)
+		expect(result.reasons).toEqual(['new_country'])
+		expect(result.action).toBe('stepUp')
+	})
+
+	test('new device alone is medium → email (below step-up threshold)', () => {
+		const history = [prior()]
+		const result = analyzer.score({ geoCountry: 'CZ', deviceFingerprint: 'fp-new', ip: '10.0.0.5' }, history, policy())
+		expect(result.score).toBe(RiskWeight.newDevice)
+		expect(result.reasons).toEqual(['new_device'])
+		expect(result.action).toBe('email')
+	})
+
+	test('new IP prefix alone is low → email', () => {
+		const history = [prior({ ip: '10.0.0.5' })]
+		const result = analyzer.score({ geoCountry: 'CZ', deviceFingerprint: 'fp-known', ip: '203.0.113.9' }, history, policy())
+		expect(result.score).toBe(RiskWeight.newIpPrefix)
+		expect(result.reasons).toEqual(['new_ip_prefix'])
+		expect(result.action).toBe('email')
+	})
+
+	test('signals are cumulative across signals', () => {
+		const history = [prior()]
+		const result = analyzer.score({ geoCountry: 'US', deviceFingerprint: 'fp-new', ip: '203.0.113.9' }, history, policy())
+		expect(result.score).toBe(RiskWeight.newCountry + RiskWeight.newDevice + RiskWeight.newIpPrefix)
+		expect(result.reasons).toEqual(['new_country', 'new_device', 'new_ip_prefix'])
+		expect(result.action).toBe('stepUp')
+	})
+
+	test('a value known from ANY prior login does not fire', () => {
+		// country only ever seen on login A, device only on login B → both known.
+		const history = [
+			prior({ geoCountry: 'DE', deviceFingerprint: 'fp-a', ip: '10.1.0.1' }),
+			prior({ geoCountry: 'CZ', deviceFingerprint: 'fp-b', ip: '10.2.0.1' }),
+		]
+		const result = analyzer.score({ geoCountry: 'CZ', deviceFingerprint: 'fp-a', ip: '10.3.0.1' }, history, policy())
+		expect(result.reasons).toEqual(['new_ip_prefix'])
+	})
+
+	test('absent current country never fires the country signal', () => {
+		const history = [prior({ geoCountry: 'CZ' })]
+		const result = analyzer.score({ geoCountry: null, deviceFingerprint: 'fp-known', ip: '10.0.0.5' }, history, policy())
+		expect(result.reasons).not.toContain('new_country')
+		expect(result.score).toBe(0)
+	})
+
+	test('thresholds are honored: a higher email threshold suppresses the email action', () => {
+		const history = [prior()]
+		// new device = 2; with emailThreshold 3, that is below → allow.
+		const result = analyzer.score(
+			{ geoCountry: 'CZ', deviceFingerprint: 'fp-new', ip: '10.0.0.5' },
+			history,
+			policy({ emailThreshold: 3, stepUpThreshold: 5 }),
+		)
+		expect(result.score).toBe(2)
+		expect(result.action).toBe('allow')
+	})
+})
