@@ -165,7 +165,7 @@ test('sign out - OIDC RP-initiated logout returns logoutUrl', async () => {
 	await executeTenantTest({
 		// a `decrypt` that returns the stored id_token, so the manager can build the logout URL
 		providers: {
-			decrypt: async () => ({ value: Buffer.from(JSON.stringify({ id_token: 'ID-TOKEN-123' }), 'utf8') }),
+			decrypt: async () => ({ value: Buffer.from(JSON.stringify({ id_token: 'ID-TOKEN-123' }), 'utf8'), needsReEncrypt: false }),
 		},
 		query: GQL`mutation {
           signOut {
@@ -216,7 +216,7 @@ test('sign out - federated IdP without end_session_endpoint falls back to local 
 
 	await executeTenantTest({
 		providers: {
-			decrypt: async () => ({ value: Buffer.from(JSON.stringify({ id_token: 'ID-TOKEN-123' }), 'utf8') }),
+			decrypt: async () => ({ value: Buffer.from(JSON.stringify({ id_token: 'ID-TOKEN-123' }), 'utf8'), needsReEncrypt: false }),
 		},
 		query: GQL`mutation {
           signOut {
