@@ -1,6 +1,7 @@
 export * from './AddProjectMemberCommand.js'
 export * from './CreateOrUpdateProjectMembershipCommand.js'
 export * from './RemoveProjectMemberCommand.js'
+export * from './RemoveProjectMembershipsCommand.js'
 export * from './UpdateProjectMemberCommand.js'
 export * from './variables/PatchProjectMembershipVariablesCommand.js'
 export * from './types.js'
