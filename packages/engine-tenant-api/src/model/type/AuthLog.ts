@@ -32,6 +32,7 @@ export type AuthActionType =
 	| 'idp_session_revalidated'
 	| 'idp_session_revoked'
 	| 'idp_session_revalidation_failed'
+	| 'idp_role_mapped'
 	| 'project_create'
 	| 'project_update'
 	| 'project_secret_change'

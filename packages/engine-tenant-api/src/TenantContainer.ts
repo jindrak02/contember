@@ -19,6 +19,7 @@ import {
 	HCaptchaProvider,
 	Identity,
 	IdentityFactory,
+	IDPClaimSyncService,
 	IDPHandlerRegistry,
 	IDPManager,
 	IdpSessionRevalidator,
@@ -234,7 +235,11 @@ export class TenantContainerFactory {
 				({ userMailer, projectManager, emailValidator, apiKeyManager, permissionContextFactory }) =>
 					new EmailChangeManager(userMailer, projectManager, emailValidator, apiKeyManager, permissionContextFactory),
 			)
-			.addService('idpSignInManager', ({ apiKeyManager, idpRegistry }) => new IDPSignInManager(apiKeyManager, idpRegistry))
+			.addService('idpClaimSyncService', () => new IDPClaimSyncService())
+			.addService(
+				'idpSignInManager',
+				({ apiKeyManager, idpRegistry, idpClaimSyncService }) => new IDPSignInManager(apiKeyManager, idpRegistry, idpClaimSyncService),
+			)
 			.addService('idpManager', ({ idpRegistry }) => new IDPManager(idpRegistry))
 			.addService('otpAuthenticator', ({ providers }) => new OtpAuthenticator(providers))
 			.addService('otpManager', ({ otpAuthenticator, providers }) => new OtpManager(otpAuthenticator, providers))

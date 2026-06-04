@@ -11,11 +11,13 @@ import { TenantRole } from '../authorization/index.js'
 import { NoPassword } from '../dtos/index.js'
 import { IdentityProviderRow } from '../queries/idp/types.js'
 import { AuthLogService } from './AuthLogService.js'
+import { ClaimMappingAudit, IDPClaimSyncService } from './idp/IDPClaimSyncService.js'
 
 class IDPSignInManager {
 	constructor(
 		private readonly apiKeyManager: ApiKeyManager,
 		private readonly idpRegistry: IDPHandlerRegistry,
+		private readonly claimSyncService: IDPClaimSyncService,
 	) {}
 
 	async signInIDP(
@@ -85,6 +87,17 @@ class IDPSignInManager {
 				})
 			}
 
+			// A09 — map IdP claims to global roles and project memberships. Returns a
+			// `{ before, after }` delta only when something actually changed; the resolver
+			// emits the `idp_role_mapped` audit from it (audit stays at the resolver layer).
+			const claimMappingAudit = await this.claimSyncService.sync(
+				db,
+				provider,
+				claim,
+				{ id: personRow.identity_id },
+				resolved.isNewPerson === true,
+			)
+
 			const { id: apiKeyId, token: sessionToken } = await this.apiKeyManager.createSessionApiKeyWithId(
 				db,
 				personRow.identity_id,
@@ -129,6 +142,8 @@ class IDPSignInManager {
 				person: personRow,
 				token: sessionToken,
 				idpResponse: claim,
+				claimMappingAudit,
+				identityProviderId: provider.id,
 				[AuthLogService.Key]: new AuthLogService.Bag({
 					personId: personRow.id,
 					identityProviderId: provider.id,
@@ -190,7 +205,7 @@ class IDPSignInManager {
 		if (provider.autoSignUp) {
 			const signedUpPerson = await this.signUp(db, claim, provider)
 			await this.saveIdpIdentifier(db, provider, claim, signedUpPerson)
-			return { person: signedUpPerson }
+			return { person: signedUpPerson, isNewPerson: true }
 		}
 
 		return { person: null }
@@ -225,6 +240,8 @@ namespace IDPSignInManager {
 		readonly person: PersonRow | null
 		readonly blockedReason?: 'idp_email_unverified'
 		readonly blockedPersonId?: string
+		/** True when the person row was just created by auto-sign-up (drives the `sticky` claim-mapping policy). */
+		readonly isNewPerson?: boolean
 	}
 
 	export type InitSignInIDPResponse = Response<InitSignInIdpResult, InitSignInIdpErrorCode>
@@ -233,6 +250,10 @@ namespace IDPSignInManager {
 		readonly person: PersonRow
 		readonly token: string
 		readonly idpResponse?: Record<string, unknown>
+		/** Identity provider the sign-in went through (for the resolver's audit). */
+		readonly identityProviderId?: string
+		/** Claim-mapping (A09) before/after delta — present only when a mapping changed grants. */
+		readonly claimMappingAudit?: ClaimMappingAudit | null
 		[AuthLogService.Key]: AuthLogService.Bag
 	}
 
