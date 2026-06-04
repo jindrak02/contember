@@ -37,7 +37,7 @@ import { PrometheusRegistryFactory } from './prometheus/PrometheusRegistryFactor
 import { createProviders, Providers } from './providers.js'
 import { SystemApiMiddlewareFactory, SystemGraphQLContextFactory, SystemGraphQLHandlerFactory } from './system/index.js'
 import { ContentQueryExecutorImpl } from './system/ContentQueryExecutor.js'
-import { TenantApiMiddlewareFactory, TenantGraphQLHandlerFactory } from './tenant/index.js'
+import { OidcBackchannelLogoutMiddlewareFactory, TenantApiMiddlewareFactory, TenantGraphQLHandlerFactory } from './tenant/index.js'
 import {
 	ContentSchemaTransferMappingFactory,
 	ExportApiControllerFactory,
@@ -232,6 +232,7 @@ export class MasterContainerFactory {
 					),
 			)
 			.addService('tenantApiMiddlewareFactory', () => new TenantApiMiddlewareFactory())
+			.addService('oidcBackchannelLogoutMiddlewareFactory', () => new OidcBackchannelLogoutMiddlewareFactory())
 			.addService('systemGraphQLContextFactory', () => new SystemGraphQLContextFactory())
 			.addService(
 				'systemApiMiddlewareFactory',
@@ -277,6 +278,7 @@ export class MasterContainerFactory {
 					{
 						contentApiMiddlewareFactory,
 						tenantApiMiddlewareFactory,
+						oidcBackchannelLogoutMiddlewareFactory,
 						systemApiMiddlewareFactory,
 						importApiMiddlewareFactory,
 						exportApiMiddlewareFactory,
@@ -285,6 +287,7 @@ export class MasterContainerFactory {
 				) => {
 					it.addRoute('content', '/content/:projectSlug/:stageSlug', contentApiMiddlewareFactory.create())
 					it.addRoute('tenant', '/tenant', tenantApiMiddlewareFactory.create())
+					it.addRoute('tenant', '/oidc/backchannel-logout', oidcBackchannelLogoutMiddlewareFactory.create())
 					it.addRoute('system', '/system/:projectSlug', systemApiMiddlewareFactory.create())
 					it.addRoute('transfer', '/import', importApiMiddlewareFactory.create())
 					it.addRoute('transfer', '/export', exportApiMiddlewareFactory.create())
