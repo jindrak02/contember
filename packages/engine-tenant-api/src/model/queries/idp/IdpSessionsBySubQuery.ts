@@ -9,6 +9,12 @@ import { IdpSessionBySidRow } from './IdpSessionsBySidQuery.js'
  * `idp_session → api_key → person → person_identity_provider` to map `sub` to the local session(s) to
  * revoke. Both the session row and the `person_identity_provider` row are constrained to the same
  * provider so a `sub` is only ever interpreted under the IdP that asserted it.
+ *
+ * Assumption: a person maps to a single subject per provider (the normal case — one IdP link per
+ * person). `idp_session` stores no `sub` of its own, so once a person is matched we revoke *all* of
+ * that person's sessions under the provider. If a person were ever linked to the same IdP under two
+ * subjects, a logout for one subject would also revoke the other's sessions — over-revocation, which
+ * is the safe direction for a logout (it never leaves a session the IdP asked to terminate alive).
  */
 export class IdpSessionsBySubQuery extends DatabaseQuery<IdpSessionBySidRow[]> {
 	constructor(

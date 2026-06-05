@@ -182,14 +182,13 @@ export const revalidateOIDC = async (
  * logout (legacy-IdP graceful fallback). The `id_token_hint` lets the IdP identify and confirm the
  * session to terminate; `post_logout_redirect_uri` is where the IdP returns the browser afterwards.
  */
-export const buildOIDCLogoutUrl = (client: Client, { idToken, postLogoutRedirectUri, state }: LogoutUrlRequest): string | null => {
+export const buildOIDCLogoutUrl = (client: Client, { idToken, postLogoutRedirectUri }: LogoutUrlRequest): string | null => {
 	if (!client.issuer.metadata.end_session_endpoint) {
 		return null
 	}
 	return client.endSessionUrl({
 		...(idToken ? { id_token_hint: idToken } : {}),
 		...(postLogoutRedirectUri ? { post_logout_redirect_uri: postLogoutRedirectUri } : {}),
-		...(state ? { state } : {}),
 	})
 }
 
@@ -243,7 +242,13 @@ export const validateOIDCLogoutToken = async (client: Client, issuer: Issuer<Cli
 	if (!jwksUri) {
 		throw new IDPValidationError('IdP has no jwks_uri; cannot verify logout token')
 	}
-	const clientId = typeof client.metadata.client_id === 'string' ? client.metadata.client_id : undefined
+	const clientId = client.metadata.client_id
+	if (typeof clientId !== 'string' || clientId === '') {
+		// The `aud` check is a core anti-token-substitution defence on this unauthenticated endpoint.
+		// jose treats `audience: undefined` as "skip the aud check entirely", so a missing client_id
+		// must fail closed (reject the token) rather than fall through and accept any audience.
+		throw new IDPValidationError('cannot verify logout token audience: client_id is missing')
+	}
 	const expectedAlg = typeof client.metadata.id_token_signed_response_alg === 'string'
 		? client.metadata.id_token_signed_response_alg
 		: 'RS256'

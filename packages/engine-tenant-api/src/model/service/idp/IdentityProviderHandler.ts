@@ -38,8 +38,6 @@ export type LogoutUrlRequest = {
 	idToken?: string
 	/** Where the IdP should redirect the browser after it has logged the user out. */
 	postLogoutRedirectUri?: string
-	/** Opaque value round-tripped by the IdP to the `postLogoutRedirectUri` (CSRF protection). */
-	state?: string
 }
 
 /** Claims extracted from a validated OIDC back-channel logout token (the subset we act on). */

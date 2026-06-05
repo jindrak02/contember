@@ -39,7 +39,6 @@ export class SignOutManager {
 		identityId: string,
 		apiKeyId: string,
 		all: boolean,
-		postLogoutRedirectUri?: string,
 	): Promise<SignOutResponse> {
 		const person = await db.queryHandler.fetch(PersonQuery.byIdentity(identityId))
 		if (!person) {
@@ -56,7 +55,7 @@ export class SignOutManager {
 
 		// Resolve the RP-initiated logout URL *before* disabling the key — the federated-session row
 		// is removed (FK ON DELETE CASCADE) once the api_key is gone, and we need its id_token.
-		const logout = await this.resolveOidcLogout(db, apiKeyId, postLogoutRedirectUri)
+		const logout = await this.resolveOidcLogout(db, apiKeyId)
 
 		if (all) {
 			await this.apiKeyManager.disableIdentityApiKeys(db, identityId)
@@ -73,7 +72,6 @@ export class SignOutManager {
 	private async resolveOidcLogout(
 		db: DatabaseContext,
 		apiKeyId: string,
-		postLogoutRedirectUri?: string,
 	): Promise<{ logoutUrl: string | null; identityProviderId: string } | null> {
 		const idpSession = await db.queryHandler.fetch(new IdpSessionByApiKeyQuery(apiKeyId, db.providers))
 		if (!idpSession) {
@@ -99,10 +97,9 @@ export class SignOutManager {
 		try {
 			const logoutUrl = await handler.buildLogoutUrl(config, {
 				idToken,
-				postLogoutRedirectUri: postLogoutRedirectUri
-					?? (typeof (idpSession.providerConfiguration as { postLogoutRedirectUri?: unknown }).postLogoutRedirectUri === 'string'
-						? (idpSession.providerConfiguration as { postLogoutRedirectUri: string }).postLogoutRedirectUri
-						: undefined),
+				postLogoutRedirectUri: typeof (idpSession.providerConfiguration as { postLogoutRedirectUri?: unknown }).postLogoutRedirectUri === 'string'
+					? (idpSession.providerConfiguration as { postLogoutRedirectUri: string }).postLogoutRedirectUri
+					: undefined,
 			})
 			return { logoutUrl, identityProviderId: idpSession.identityProviderId }
 		} catch {

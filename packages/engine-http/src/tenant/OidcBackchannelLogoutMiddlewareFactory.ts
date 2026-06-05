@@ -51,6 +51,12 @@ export class OidcBackchannelLogoutMiddlewareFactory {
 					return new HttpErrorResponse(501, 'Identity provider does not support back-channel logout')
 				case 'invalid_token':
 					return new HttpErrorResponse(400, result.message)
+				default: {
+					// Exhaustiveness guard: if BackchannelLogoutResult grows a variant, this stops
+					// compiling rather than silently falling through and returning no response to the IdP.
+					const unexpected: never = result
+					return new HttpErrorResponse(500, `Unexpected back-channel logout result: ${JSON.stringify(unexpected)}`)
+				}
 			}
 		}
 	}
