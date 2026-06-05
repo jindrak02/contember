@@ -133,7 +133,14 @@ class SignInManager {
 				}
 				// Enrollment completed in this request (pending TOTP promoted to active),
 				// so MFA is definitively satisfied — anomaly step-up cannot apply.
-				const riskHandled = await this.applyRiskPolicy(dbContext, person, { config, geoCountry, requestInfo, mfaSatisfiedThisRequest: true, authLogData })
+				const riskHandled = await this.applyRiskPolicy(dbContext, person, {
+					config,
+					geoCountry,
+					requestInfo,
+					otpCode,
+					mfaSatisfiedThisRequest: true,
+					authLogData,
+				})
 				if (riskHandled !== null && 'error' in riskHandled) {
 					return riskHandled
 				}
@@ -155,7 +162,14 @@ class SignInManager {
 			}
 		}
 
-		const riskHandled = await this.applyRiskPolicy(dbContext, person, { config, geoCountry, requestInfo, mfaSatisfiedThisRequest, authLogData })
+		const riskHandled = await this.applyRiskPolicy(dbContext, person, {
+			config,
+			geoCountry,
+			requestInfo,
+			otpCode,
+			mfaSatisfiedThisRequest,
+			authLogData,
+		})
 		if (riskHandled !== null && 'error' in riskHandled) {
 			return riskHandled
 		}
@@ -178,8 +192,10 @@ class SignInManager {
 	 *   default): no DB work, sign-in proceeds unchanged.
 	 * - `{ unusualLoginDetected: true }` when an informational UNUSUAL_LOGIN email
 	 *   was sent (best-effort) but the session may still be issued.
-	 * - a `ResponseError('OTP_REQUIRED')` when step-up is required and not yet
-	 *   satisfied this request — reuses the email-OTP step-up channel.
+	 * - a `ResponseError('OTP_REQUIRED')` when step-up is required and no code was
+	 *   supplied — reuses the email-OTP step-up channel (dispatches a code).
+	 * - a `ResponseError('INVALID_OTP_TOKEN')` when a step-up code was supplied but
+	 *   did not verify. A valid code consumes the token and the session is issued.
 	 * - `{ unusualLoginDetected: false }` when the score was below every threshold.
 	 *
 	 * The audit entries (`unusual_login_detected`, `step_up_required`) are emitted
@@ -192,11 +208,12 @@ class SignInManager {
 			config?: Config
 			geoCountry?: string
 			requestInfo?: ApiKeyRequestInfo
+			otpCode?: string
 			mfaSatisfiedThisRequest: boolean
 			authLogData: { [AuthLogService.Key]: AuthLogService.Bag }
 		},
 	): Promise<RiskPolicyOutcome> {
-		const { config, geoCountry, requestInfo, mfaSatisfiedThisRequest, authLogData } = args
+		const { config, geoCountry, requestInfo, otpCode, mfaSatisfiedThisRequest, authLogData } = args
 		const policy = config?.login.anomalyDetection
 		if (!config || !policy?.enabled) {
 			return null
@@ -215,21 +232,38 @@ class SignInManager {
 		const riskMeta = { score: assessment.score, reasons: assessment.reasons }
 
 		if (assessment.action === 'stepUp' && !mfaSatisfiedThisRequest) {
-			// Reuse the existing email-OTP step-up channel: dispatch a code and ask
-			// the client to retry with otpToken. Rate-limited per person; a previously
-			// emailed code stays valid when throttled.
-			const decision = await this.emailOtpManager.sendCode(dbContext, person, config)
-			return new ResponseError('OTP_REQUIRED', 'Additional verification is required for this sign-in', {
-				emailOtpSent: decision.ok,
-				stepUpRequired: true,
-				unusualLoginDetected: true,
-				risk: riskMeta,
-				...authLogData,
-			})
+			// Reuse the existing email-OTP step-up channel. This is independent of
+			// `person.email_otp_enabled`, which gates email OTP only as the *primary*
+			// second factor (A05); the step-up challenge stands on its own, so a person
+			// with no standing MFA can still complete it. Without consuming the code
+			// here, such a person would never satisfy the step-up and would loop on
+			// OTP_REQUIRED forever (the score is unchanged on every retry).
+			if (otpCode) {
+				// Retry leg: the client resent the emailed code as otpToken. Mirror the
+				// A05 contract — an invalid code is rejected (not re-sent); the per-code
+				// 3-attempt cap still applies, and a fresh code is issued only when the
+				// client retries without a code.
+				if (!await this.emailOtpManager.verifyAndConsume(dbContext, person, otpCode)) {
+					return new ResponseError('INVALID_OTP_TOKEN', 'OTP token validation has failed', authLogData)
+				}
+				// Step-up satisfied this request — fall through to notify + allow below.
+			} else {
+				// First leg: dispatch a code and ask the client to retry with otpToken.
+				// Rate-limited per person; a previously emailed code stays valid when throttled.
+				const decision = await this.emailOtpManager.sendCode(dbContext, person, config)
+				return new ResponseError('OTP_REQUIRED', 'Additional verification is required for this sign-in', {
+					emailOtpSent: decision.ok,
+					stepUpRequired: true,
+					unusualLoginDetected: true,
+					risk: riskMeta,
+					...authLogData,
+				})
+			}
 		}
 
-		// action === 'email', or step-up already satisfied this request: notify the
-		// person of the unusual sign-in. A failed email must never block sign-in.
+		// action === 'email', or step-up satisfied (already this request, or just now
+		// via the emailed code): notify the person of the unusual sign-in. A failed
+		// email must never block sign-in.
 		await this.sendUnusualLoginEmail(dbContext, person, geoCountry ?? null, requestInfo?.ip ?? null)
 		return { unusualLoginDetected: true, risk: riskMeta }
 	}

@@ -12,7 +12,7 @@ import { getAuthPoliciesSql } from './sql/authPolicySql.js'
 import { getIdentityByIdSql } from './sql/getIdentityByIdSql.js'
 import { getLoginHistorySql } from './sql/loginHistorySql.js'
 import { getMailTemplateSql } from './sql/getMailTemplateSql.js'
-import { sendEmailOtpSql } from './sql/emailOtpSql.js'
+import { claimEmailOtpAttemptSql, consumeEmailOtpTokenSql, EMAIL_OTP_CODE, getLatestEmailOtpTokenSql, sendEmailOtpSql } from './sql/emailOtpSql.js'
 
 // Enabled anomaly policy (default thresholds): email >= 1, step-up >= 3.
 const anomalyConfig = getConfigSql({ login_anomaly_detection_enabled: true })
@@ -151,6 +151,91 @@ test('anomaly on, new country (high): requires step-up, dispatches email OTP, re
 				response: expect.objectContaining({ ok: false }),
 			}),
 		],
+	})
+})
+
+test('anomaly on, step-up retry with the emailed code: consumes it and signs in (no standing MFA)', async () => {
+	// Regression: a person without TOTP or email-OTP enabled must be able to complete
+	// the anomaly step-up by resending the emailed code as otpToken. The step-up code
+	// is consumed via the email-OTP channel independently of `email_otp_enabled`;
+	// without that the score never changes and sign-in loops on OTP_REQUIRED forever.
+	const email = 'john@doe.com'
+	const password = '123'
+	const identityId = testUuid(2)
+	const personId = testUuid(7)
+	const projectId = testUuid(10)
+	const apiKeyId = testUuid(1)
+	const tokenId = testUuid(50)
+	await executeTenantTest({
+		query: signInMutation({ email, password, otpToken: EMAIL_OTP_CODE }),
+		httpInfo: { userAgent: KNOWN_UA, geoCountry: 'US' },
+		executes: [
+			anomalyConfig,
+			getNextLoginAttemptSql(email),
+			getPersonByEmailSql({ email, response: { personId, identityId, password, roles: [] } }),
+			// enforceMfaEnrollment (no policies → inert; otpToken is ignored here)
+			getAuthPoliciesSql(),
+			// previously only ever seen in CZ → US is a new country (high, 3) → step-up.
+			getLoginHistorySql({ personId, rows: [{ geoCountry: 'CZ', deviceFingerprint: KNOWN_FINGERPRINT, ip: '10.0.0.5' }] }),
+			// step-up retry: consume the emailed code via the email-OTP channel.
+			getLatestEmailOtpTokenSql({ personId, tokenId }),
+			claimEmailOtpAttemptSql({ tokenId }),
+			consumeEmailOtpTokenSql({ tokenId }),
+			// satisfied → informational UNUSUAL_LOGIN email, then issue the session.
+			getMailTemplateSql({ type: 'unusualLogin', projectId: null }),
+			getMailTemplateSql({ type: 'unusualLogin', projectId: null }),
+			anomalyConfig,
+			getIdentityByIdSql({ identityId }),
+			getAuthPoliciesSql(),
+			createSessionKeySql({ apiKeyId, identityId, userAgent: KNOWN_UA }),
+			getIdentityProjectsSql({ identityId, projectId }),
+			selectMembershipsSql({ identityId, projectId, membershipsResponse: [] }),
+		],
+		return: {
+			data: { signIn: { ok: true, errors: [], result: { token: '0000000000000000000000000000000000000000' } } },
+		},
+		sentMails: [{ subject: 'Unusual sign-in to your account' }],
+		expectedAuthLog: [
+			{ type: 'login', response: expect.objectContaining({ ok: true }) },
+			expect.objectContaining({
+				type: 'unusual_login_detected',
+				personId,
+				eventData: { score: 3, reasons: ['new_country'] },
+				response: expect.objectContaining({ ok: true }),
+			}),
+		],
+	})
+})
+
+test('anomaly on, step-up retry with a wrong code: INVALID_OTP_TOKEN, no session', async () => {
+	// The emailed step-up code is wrong → rejected (not re-sent), mirroring the A05
+	// contract. The per-code attempt cap still applies; a fresh code is issued only
+	// when the client retries without a code.
+	const email = 'john@doe.com'
+	const password = '123'
+	const identityId = testUuid(2)
+	const personId = testUuid(7)
+	const tokenId = testUuid(50)
+	await executeTenantTest({
+		query: signInMutation({ email, password, otpToken: '111111' }),
+		httpInfo: { userAgent: KNOWN_UA, geoCountry: 'US' },
+		executes: [
+			anomalyConfig,
+			getNextLoginAttemptSql(email),
+			getPersonByEmailSql({ email, response: { personId, identityId, password, roles: [] } }),
+			getAuthPoliciesSql(),
+			getLoginHistorySql({ personId, rows: [{ geoCountry: 'CZ', deviceFingerprint: KNOWN_FINGERPRINT, ip: '10.0.0.5' }] }),
+			// wrong code: token is found and an attempt is claimed, but validation fails.
+			getLatestEmailOtpTokenSql({ personId, tokenId }),
+			claimEmailOtpAttemptSql({ tokenId }),
+		],
+		return: {
+			data: { signIn: { ok: false, errors: [{ code: 'INVALID_OTP_TOKEN' }], result: null } },
+		},
+		expectedAuthLog: {
+			type: 'login',
+			response: expect.objectContaining({ ok: false }),
+		},
 	})
 })
 
