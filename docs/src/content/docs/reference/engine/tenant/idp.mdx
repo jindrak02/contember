@@ -299,6 +299,64 @@ A definitive IdP rejection (`invalid_grant`, inactive token) **revokes** the ses
 Refresh tokens are stored encrypted at rest, so `method: "refresh"` needs a configured encryption key (`CONTEMBER_ENCRYPTION_KEY`). Without one, a token-bearing session is simply **not** persisted — the session falls back to plain behaviour with no re-validation rather than storing secrets in plaintext or failing sign-in.
 :::
 
+## Claim mapping
+
+:::note[Available since 2.3]
+:::
+
+A claim mapping turns the IdP's response into Contember **global roles** and **project memberships** on sign-in, so authorization follows the IdP instead of being maintained by hand. It is **off by default** — without it, sign-in grants nothing. Configure it per IdP under `configuration.claimMapping`; it rides inside the existing configuration blob, so no separate mutation is needed:
+
+```graphql
+mutation {
+  updateIDP(
+    identityProvider: "oidc-provider",
+    mergeConfiguration: true,
+    configuration: {
+      claimMapping: {
+        syncPolicy: "always",
+        unmatched: "keep",
+        rules: [
+          # grant the global role `editor` to everyone in the `Editors` IdP group
+          { claim: "groups", contains: "Editors", grantRoles: ["editor"] },
+          # grant a project membership, with membership variables, to the Sales department
+          {
+            claim: "department",
+            equals: "Sales",
+            grantMembership: { project: "crm", role: "salesperson", variables: [{ name: "region", values: ["eu"] }] }
+          }
+        ]
+      }
+    }
+  ) { ok error { code developerMessage } }
+}
+```
+
+Each **rule** inspects one `claim` from the IdP response and, when it matches, grants the listed `grantRoles` and/or a `grantMembership`. Rules are independent and additive — every matching rule contributes, a non-matching rule is skipped. The claims are whatever the provider returns (for OIDC, the userinfo/ID-token claims), so target a claim the **IdP** asserts — typically `groups` or `roles` — not a value the end user can edit (see the caution below).
+
+### Matching
+
+| Condition | Matches when |
+|---|---|
+| `equals` | the claim equals the value — for an array claim, when the value is one of its elements |
+| `contains` | for an **array** claim, when the value is an element; for a **string** claim, when it is a substring |
+| neither | the claim is merely **present** (and not the boolean `false`) — useful for a flag-style claim |
+
+### `syncPolicy` and `unmatched`
+
+| Field | Default | Notes |
+|---|---|---|
+| `syncPolicy` | `always` | `always` re-applies the mapping on **every** sign-in; `sticky` applies it only when the account is first created by auto-sign-up, then never touches it again. |
+| `unmatched` | `keep` | `keep` only ever **adds** grants. `remove` makes the IdP the source of truth: a role/membership the mapping no longer grants is **stripped** — but only within the mapping's own *vocabulary* (roles and projects named by some rule). Roles and memberships managed outside the mapping are never touched. |
+
+:::caution[Claim mapping grants real privilege from external input]
+A matching rule grants Contember authorization directly, so a careless mapping is a privilege-escalation path:
+- **Target IdP-asserted claims only.** Map `groups`/`roles`, not user-editable fields like `name` or `email`. A `contains` rule on a user-controlled claim (e.g. `{ claim: "email", contains: "admin" }`) can be satisfied by an attacker who sets that value at the IdP.
+- **`super_admin` and `project_creator` can never be granted** by a claim mapping — `addIDP`/`updateIDP` reject such a configuration with `INVALID_CONFIGURATION`, and the grant is filtered out at sign-in regardless. Hand these roles out explicitly instead.
+- **`unmatched: "remove"` with `syncPolicy: "always"` re-evaluates on every login**, so a change in the IdP's claims (or an IdP outage that drops a claim) can revoke a user's roles. Keep high-value roles out of a `remove` mapping's vocabulary, or grant them outside the mapping.
+:::
+
+When a mapping actually changes an identity's grants, the sync is recorded in the [audit log](#audit) as `idp_role_mapped`.
+
 ## Audit
 
 :::note[Available since 2.2]
@@ -313,7 +371,9 @@ Every IdP management call is recorded in the [audit log](/reference/engine/tenan
 | `disableIDP` | `idp_disable` | `{identityProvider}` |
 | `enableIDP` | `idp_enable` | `{identityProvider}` |
 
-Sign-in attempts via IdP are recorded as `idp_login`. When [session re-validation](#session-re-validation) revokes a session, it is recorded as `idp_session_revoked` with `event_data: {reason}` (e.g. `invalid_grant`, `inactive`, `idp_disabled`); a token rotation is recorded as `idp_session_revalidated`.
+Sign-in attempts via IdP are recorded as `idp_login`. When a [claim mapping](#claim-mapping) changes an identity's roles or memberships on sign-in, that sync is recorded separately as `idp_role_mapped` with `event_data: {before, after, syncPolicy, unmatched}` (each of `before`/`after` is `{roles, memberships}`) — only when grants actually changed, never on a no-op sign-in.
+
+When [session re-validation](#session-re-validation) revokes a session, it is recorded as `idp_session_revoked` with `event_data: {reason}` (e.g. `invalid_grant`, `inactive`, `idp_disabled`); a token rotation is recorded as `idp_session_revalidated`.
 
 A **fail-open** — re-validation could not be performed but the session was kept — is recorded as `idp_session_revalidation_failed` (with `success: true`, since it is not a security failure) and an `error_code`:
 

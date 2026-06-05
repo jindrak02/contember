@@ -72,8 +72,9 @@ A few auth events carry extra context so security-relevant outcomes stay disting
 | `project_membership_create` | `addProjectMember` (success) | `{projectId, identityId, before: [], after: [{role, variables}]}` |
 | `project_membership_update` | `updateProjectMember` (success) | `{projectId, identityId, before, after}` |
 | `project_membership_remove` | `removeProjectMember` (success) | `{projectId, identityId, before, after: []}` |
+| `idp_role_mapped` *(since 2.3)* | `signInIDP` — an IdP [claim mapping](/reference/engine/tenant/idp#claim-mapping) (re)synced roles/memberships | `{before: {roles, memberships}, after: {roles, memberships}, syncPolicy, unmatched}` — emitted only when the grants actually changed |
 
-`target_person_id` is resolved from the affected identity, so even when the actor is acting on someone else's identity the trail points at the right person.
+`target_person_id` is resolved from the affected identity, so even when the actor is acting on someone else's identity the trail points at the right person. `idp_role_mapped` is recorded against the signing-in person, with the IdP-driven sync (not a human admin) as the cause.
 
 ### Administrative events (since 2.2)
 
