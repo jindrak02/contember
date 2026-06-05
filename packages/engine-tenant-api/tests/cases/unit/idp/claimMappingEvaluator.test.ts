@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { ClaimMapping, evaluateClaimMapping, parseClaimMapping } from '../../../../src/model/service/idp/index.js'
+import { ClaimMapping, evaluateClaimMapping, findForbiddenGrantRoles, parseClaimMapping } from '../../../../src/model/service/idp/index.js'
 
 const mapping = (rules: ClaimMapping['rules'], extra: Partial<ClaimMapping> = {}): ClaimMapping => ({ rules, ...extra })
 
@@ -87,5 +87,28 @@ describe('parseClaimMapping', () => {
 
 	test('throws on a malformed mapping rather than silently dropping it', () => {
 		expect(() => parseClaimMapping({ claimMapping: { rules: [{ contains: 'x' }] } })).toThrow()
+	})
+})
+
+describe('findForbiddenGrantRoles', () => {
+	test('flags protected roles a mapping tries to grant', () => {
+		expect(findForbiddenGrantRoles(mapping([
+			{ claim: 'groups', contains: 'IT', grantRoles: ['editor', 'super_admin'] },
+			{ claim: 'groups', contains: 'Ops', grantRoles: ['project_creator'] },
+		]))).toEqual(['super_admin', 'project_creator'])
+	})
+
+	test('dedupes repeated protected roles', () => {
+		expect(findForbiddenGrantRoles(mapping([
+			{ claim: 'a', equals: '1', grantRoles: ['super_admin'] },
+			{ claim: 'b', equals: '2', grantRoles: ['super_admin'] },
+		]))).toEqual(['super_admin'])
+	})
+
+	test('returns empty for a mapping that grants only non-protected roles or memberships', () => {
+		expect(findForbiddenGrantRoles(mapping([
+			{ claim: 'groups', contains: 'Editors', grantRoles: ['editor'] },
+			{ claim: 'dept', equals: 'Sales', grantMembership: { project: 'demo', role: 'admin' } },
+		]))).toEqual([])
 	})
 })
