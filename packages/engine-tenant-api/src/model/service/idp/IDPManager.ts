@@ -7,6 +7,7 @@ import { CreateIdpCommand } from '../../commands/idp/CreateIdpCommand.js'
 import { IDPHandlerRegistry } from './IDPHandlerRegistry.js'
 import { IdentityProviderNotFoundError } from './IdentityProviderNotFoundError.js'
 import { InvalidIDPConfigurationError } from './InvalidIDPConfigurationError.js'
+import { findForbiddenGrantRoles, parseClaimMapping } from './ClaimMapping.js'
 import { DisableIdpCommand } from '../../commands/idp/DisableIdpCommand.js'
 import { EnableIdpCommand } from '../../commands/idp/EnableIdpCommand.js'
 import { UpdateIdpCommand, UpdateIdpData } from '../../commands/idp/UpdateIdpCommand.js'
@@ -23,6 +24,7 @@ export class IDPManager {
 			try {
 				const providerService = this.idpRegistry.getHandler(idp.type)
 				providerService.validateConfiguration(idp.configuration)
+				this.assertValidClaimMapping(idp.configuration)
 			} catch (e) {
 				if (e instanceof IdentityProviderNotFoundError) {
 					return new ResponseError('UNKNOWN_TYPE', `IDP type ${idp.type} not found`)
@@ -100,6 +102,7 @@ export class IDPManager {
 				const providerService = this.idpRegistry.getHandler(type)
 				if (data.configuration !== undefined || type !== existing.type) {
 					providerService.validateConfiguration(newConfiguration)
+					this.assertValidClaimMapping(newConfiguration)
 				}
 			} catch (e) {
 				if (e instanceof InvalidIDPConfigurationError) {
@@ -117,6 +120,28 @@ export class IDPManager {
 
 			return new ResponseOk(null)
 		})
+	}
+
+	/**
+	 * Validate the optional A09 `claimMapping` embedded in an IdP `configuration`: reject a malformed
+	 * shape, and — crucially — reject a mapping that tries to grant a protected global role
+	 * (`super_admin` / `project_creator`), which would otherwise let an IdP configurer escalate
+	 * privilege. Throws {@link InvalidIDPConfigurationError}, surfaced as `INVALID_CONFIGURATION`.
+	 */
+	private assertValidClaimMapping(configuration: Record<string, unknown>): void {
+		let mapping
+		try {
+			mapping = parseClaimMapping(configuration)
+		} catch (e) {
+			throw new InvalidIDPConfigurationError(`Invalid claimMapping: ${e instanceof Error ? e.message : String(e)}`)
+		}
+		if (!mapping) {
+			return
+		}
+		const forbidden = findForbiddenGrantRoles(mapping)
+		if (forbidden.length > 0) {
+			throw new InvalidIDPConfigurationError(`claimMapping must not grant protected global roles: ${forbidden.join(', ')}`)
+		}
 	}
 
 	public async listIDP(db: DatabaseContext): Promise<IdentityProviderDto[]> {

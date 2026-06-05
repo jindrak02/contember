@@ -1,10 +1,17 @@
 import * as Typesafe from '@contember/typesafe'
+import { TenantRole } from '../../authorization/index.js'
 
 /**
  * Provider-agnostic mapping of IdP claims/attributes to Contember global roles and project
  * memberships (A09). Stored on an IdP's `configuration.claimMapping`, so it rides inside the
  * existing `identity_provider.configuration` JSONB and needs no schema change — `addIDP` /
  * `updateIDP` already accept an opaque configuration object.
+ *
+ * Security boundary: a claim mapping is configured by whoever can call `addIDP`/`updateIDP`
+ * (`project_admin`), but that role is explicitly forbidden from granting `super_admin` /
+ * `project_creator` directly. To stop a claim mapping from laundering such an escalation, the
+ * protected roles in {@link CLAIM_MAPPING_FORBIDDEN_ROLES} can never be granted — rejected at
+ * config time and, defensively, filtered out again before any grant is applied on sign-in.
  *
  * Each rule inspects one `claim` from the IdP response (the raw claims flow through verbatim,
  * since `IDPResponse` is `& Record<string, unknown>`) and, when it matches, grants the listed
@@ -44,7 +51,7 @@ export const ClaimMappingRule = Typesafe.intersection(
 		equals: Typesafe.scalar,
 		/** Match when the claim contains this value (substring for strings, element for arrays). */
 		contains: Typesafe.scalar,
-		/** Global roles to grant when the rule matches. */
+		/** Global roles to grant when the rule matches. Protected roles (see {@link CLAIM_MAPPING_FORBIDDEN_ROLES}) are rejected. */
 		grantRoles: Typesafe.array(Typesafe.string),
 		/** Project membership to grant when the rule matches. */
 		grantMembership: ClaimMappingMembership,
@@ -61,7 +68,9 @@ export const ClaimMapping = Typesafe.intersection(
 		/**
 		 * When to apply the mapping:
 		 * - `always` (default) — re-sync roles & memberships on every sign-in.
-		 * - `sticky`           — apply only when the account is first created (auto-sign-up / first link).
+		 * - `sticky`           — apply only when the account is first created by auto-sign-up; existing
+		 *                        accounts (including one being linked to this IdP for the first time) are
+		 *                        left untouched.
 		 */
 		syncPolicy: Typesafe.enumeration('always', 'sticky'),
 		/**
@@ -79,6 +88,27 @@ export type ClaimMapping = ReturnType<typeof ClaimMapping>
 
 export const DEFAULT_SYNC_POLICY: NonNullable<ClaimMapping['syncPolicy']> = 'always'
 export const DEFAULT_UNMATCHED: NonNullable<ClaimMapping['unmatched']> = 'keep'
+
+/**
+ * Global roles a claim mapping may never grant — the same denylist that blocks a `project_admin`
+ * (who holds `IDP_ADD`/`IDP_UPDATE`) from handing these out directly. Without it, an IdP configurer
+ * could escalate to `super_admin` by routing the grant through a claim mapping fed by external
+ * claims. Kept in sync with `PermissionsFactory`'s `forbiddenRoles`.
+ */
+export const CLAIM_MAPPING_FORBIDDEN_ROLES: ReadonlySet<string> = new Set([TenantRole.SUPER_ADMIN, TenantRole.PROJECT_CREATOR])
+
+/** Distinct protected global roles a mapping's rules attempt to grant (empty when the mapping is safe). */
+export const findForbiddenGrantRoles = (mapping: ClaimMapping): string[] => {
+	const forbidden = new Set<string>()
+	for (const rule of mapping.rules) {
+		for (const role of rule.grantRoles ?? []) {
+			if (CLAIM_MAPPING_FORBIDDEN_ROLES.has(role)) {
+				forbidden.add(role)
+			}
+		}
+	}
+	return [...forbidden]
+}
 
 /**
  * Parse the optional `claimMapping` out of an IdP `configuration` blob. Returns `null` when no

@@ -1,7 +1,7 @@
 import { DatabaseContext } from '../../utils/index.js'
 import { IdentityProviderRow } from '../../queries/idp/types.js'
 import { IDPResponse } from './IdentityProviderHandler.js'
-import { ClaimMapping, DEFAULT_SYNC_POLICY, DEFAULT_UNMATCHED, parseClaimMapping } from './ClaimMapping.js'
+import { CLAIM_MAPPING_FORBIDDEN_ROLES, ClaimMapping, DEFAULT_SYNC_POLICY, DEFAULT_UNMATCHED, parseClaimMapping } from './ClaimMapping.js'
 import { evaluateClaimMapping, MappedMembership } from './ClaimMappingEvaluator.js'
 import { IdentityQuery, ProjectBySlugQuery, ProjectMembershipByIdentityQuery } from '../../queries/index.js'
 import { CreateOrUpdateProjectMembershipCommand, PatchIdentityGlobalRoles, RemoveProjectMembershipCommand } from '../../commands/index.js'
@@ -51,6 +51,12 @@ export class IDPClaimSyncService {
 
 		const result = evaluateClaimMapping(mapping, claim)
 
+		// Defence in depth: a claim mapping must never grant a protected global role (`super_admin`,
+		// `project_creator`). `addIDP`/`updateIDP` already reject such a mapping at config time; this
+		// filter guarantees the invariant holds even for configs written before that validation
+		// existed (or out-of-band), and keeps those roles out of the removal vocabulary below.
+		const grantedRoles = result.roles.filter(role => !CLAIM_MAPPING_FORBIDDEN_ROLES.has(role))
+
 		// The mapping's "vocabulary": every role / (project, role) any rule could grant. Removal is
 		// strictly bounded to this set so roles or memberships managed outside the mapping are never
 		// stripped, even under `unmatched: 'remove'`.
@@ -58,7 +64,9 @@ export class IDPClaimSyncService {
 		const vocabularyMembershipSlugs = new Set<string>()
 		for (const rule of mapping.rules) {
 			for (const role of rule.grantRoles ?? []) {
-				vocabularyRoles.add(role)
+				if (!CLAIM_MAPPING_FORBIDDEN_ROLES.has(role)) {
+					vocabularyRoles.add(role)
+				}
 			}
 			if (rule.grantMembership) {
 				vocabularyMembershipSlugs.add(rule.grantMembership.project)
@@ -67,7 +75,7 @@ export class IDPClaimSyncService {
 
 		const before = await this.snapshot(db, identity.id, vocabularyMembershipSlugs)
 
-		await this.applyRoles(db, identity.id, before.roles, result.roles, vocabularyRoles, unmatched)
+		await this.applyRoles(db, identity.id, before.roles, grantedRoles, vocabularyRoles, unmatched)
 		await this.applyMemberships(db, identity.id, result.memberships, unmatched)
 
 		const after = await this.snapshot(db, identity.id, vocabularyMembershipSlugs)
@@ -135,7 +143,12 @@ export class IDPClaimSyncService {
 				await db.commandBus.execute(
 					new CreateOrUpdateProjectMembershipCommand(project.id, identityId, {
 						role: membership.role,
-						variables: membership.variables.map(it => ({ name: it.name, set: [...it.values] })),
+						// Drop variables with no values: an empty `set` makes CreateOrUpdate delete the very
+						// membership it just created (its empty-variable → soft-delete branch), silently
+						// revoking the grant. A variable with no values simply isn't applied.
+						variables: membership.variables
+							.filter(it => it.values.length > 0)
+							.map(it => ({ name: it.name, set: [...it.values] })),
 					}),
 				)
 			}
