@@ -202,10 +202,37 @@ export const buildOIDCLogoutUrl = (client: Client, { idToken, postLogoutRedirect
 const BACKCHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout'
 
 /**
+ * Max accepted age of a back-channel logout token, derived from its `iat`. OIDC Back-Channel Logout
+ * tokens are single-use and short-lived; bounding the age (together with requiring `exp`) limits the
+ * window in which a captured token could be replayed to force a logout.
+ */
+const LOGOUT_TOKEN_MAX_AGE_SECONDS = 120
+const LOGOUT_TOKEN_CLOCK_TOLERANCE_SECONDS = 5
+
+/**
+ * Remote JWKS sets keyed by `jwks_uri`. `createRemoteJWKSet` returns a function with its own internal
+ * key cache + fetch cooldown, so it MUST be reused across requests — re-creating it per call (as the
+ * unauthenticated back-channel endpoint would otherwise do) defeats the cache and turns every request
+ * into a potential outbound JWKS fetch. Keyed by URL, so two providers sharing an IdP share the set.
+ */
+const remoteJwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>()
+
+const getRemoteJwks = (jwksUri: string): ReturnType<typeof createRemoteJWKSet> => {
+	let jwks = remoteJwksCache.get(jwksUri)
+	if (!jwks) {
+		jwks = createRemoteJWKSet(new URL(jwksUri))
+		remoteJwksCache.set(jwksUri, jwks)
+	}
+	return jwks
+}
+
+/**
  * Validate an OIDC back-channel logout token (OIDC Back-Channel Logout 1.0 §2.4–2.6) and extract
  * the targeted `sid` / `sub`. The token is a JWT signed by the IdP; we verify the signature against
  * the issuer's JWKS and enforce the issuer + audience (client_id) the same way ID tokens are
- * verified, then assert the back-channel-specific claims:
+ * verified, pinning the signing algorithm to the provider's configured one, then assert the
+ * back-channel-specific claims:
+ *   - `iat` is present and recent and `exp` is present (§2.4 requires both) — bounds the replay window;
  *   - `events` contains the back-channel-logout member (it really is a logout token);
  *   - it carries a `sid` and/or `sub` (otherwise there is nothing to act on);
  *   - it does NOT carry a `nonce` (a `nonce` means it is an ID token being replayed).
@@ -217,13 +244,23 @@ export const validateOIDCLogoutToken = async (client: Client, issuer: Issuer<Cli
 		throw new IDPValidationError('IdP has no jwks_uri; cannot verify logout token')
 	}
 	const clientId = typeof client.metadata.client_id === 'string' ? client.metadata.client_id : undefined
-	const jwks = createRemoteJWKSet(new URL(jwksUri))
+	const expectedAlg = typeof client.metadata.id_token_signed_response_alg === 'string'
+		? client.metadata.id_token_signed_response_alg
+		: 'RS256'
+	const jwks = getRemoteJwks(jwksUri)
 	let payload: Record<string, unknown>
 	try {
 		const verified = await jwtVerify(logoutToken, jwks, {
 			issuer: issuer.metadata.issuer,
 			audience: clientId,
-			typ: undefined,
+			// pin to the provider's configured signing alg so a JWKS containing a symmetric/none key
+			// can never be selected (defence-in-depth on top of jose's own key-type check).
+			algorithms: [expectedAlg],
+			// §2.4: `iat` and `exp` are REQUIRED. `maxTokenAge` makes `iat` required + bounds freshness;
+			// `requiredClaims` makes `exp` required (jose only checks `exp` when present).
+			maxTokenAge: LOGOUT_TOKEN_MAX_AGE_SECONDS,
+			requiredClaims: ['exp'],
+			clockTolerance: LOGOUT_TOKEN_CLOCK_TOLERANCE_SECONDS,
 		})
 		payload = verified.payload as Record<string, unknown>
 	} catch (e: any) {
