@@ -20,6 +20,17 @@ export const RiskWeight = {
 
 export type RiskAction = 'allow' | 'email' | 'stepUp'
 
+/**
+ * Auth-log `type` values that represent a successful *interactive* sign-in which
+ * issued a session for the person from their own client — i.e. the rows whose
+ * geo/device/IP form the baseline for the next sign-in's anomaly check. Password
+ * (`login`), federated (`idp_login`), and magic-link (`passwordless_login`) all
+ * qualify. Deliberately excluded: `passwordless_login_exchange` (the OTP
+ * activation step issues no session) and `create_session_token` (an admin minting
+ * a token carries the admin's client info, not the person's).
+ */
+export const BASELINE_SIGN_IN_TYPES = ['login', 'idp_login', 'passwordless_login'] as const
+
 export interface LoginSignals {
 	/** Country code from the trusted geo header, or null when unavailable. */
 	readonly geoCountry: string | null
@@ -149,7 +160,11 @@ export class LoginRiskAnalyzer {
 			.where(it =>
 				it
 					.compare(['person_auth_log', 'person_id'], Operator.eq, personId)
-					.compare(['person_auth_log', 'type'], Operator.eq, 'login')
+					// Baseline = any successful interactive sign-in that issued a session
+					// (password / IdP / passwordless), not just password logins — otherwise
+					// a person who normally signs in via IdP/passwordless has no baseline and
+					// their rare password sign-in is wrongly treated as a trusted first login.
+					.in(['person_auth_log', 'type'], [...BASELINE_SIGN_IN_TYPES])
 					.compare(['person_auth_log', 'success'], Operator.eq, true)
 			)
 			.orderBy(['person_auth_log', 'created_at'], 'desc')
@@ -170,19 +185,21 @@ export class LoginRiskAnalyzer {
  * Coarsens an IP to a prefix so a roaming client on the same network is treated
  * as "known": /24 for IPv4, /48 for IPv6 (the typical site-allocation boundary).
  * Returns null for an absent or unparseable address. Intentionally string-based
- * to avoid pulling a parser onto the sign-in hot path; both representations are
- * normalized enough for an equality compare against stored values.
+ * to avoid pulling a parser onto the sign-in hot path, but the IPv6 form is fully
+ * canonicalized (lower-cased, leading zeros stripped, `::` expanded) so the same
+ * /48 written two different ways compares equal against stored values.
  */
 export const ipPrefix = (ip: string | null): string | null => {
 	if (!ip) {
 		return null
 	}
-	const trimmed = ip.trim()
+	const trimmed = ip.trim().toLowerCase()
 	if (trimmed.length === 0) {
 		return null
 	}
-	// IPv4-mapped IPv6 (::ffff:a.b.c.d) → treat as the embedded IPv4.
-	const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(trimmed)
+	// IPv4-mapped IPv6 (::ffff:a.b.c.d, in any compressed/expanded form) → the
+	// embedded IPv4. Matches `::ffff:1.2.3.4` and `0:0:0:0:0:ffff:1.2.3.4` alike.
+	const mapped = /:ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(trimmed)
 	const value = mapped ? mapped[1] : trimmed
 	if (value.includes('.') && !value.includes(':')) {
 		const octets = value.split('.')
@@ -192,14 +209,38 @@ export const ipPrefix = (ip: string | null): string | null => {
 		return value
 	}
 	if (value.includes(':')) {
-		// Expand to the first three hextets (/48). Handles `::` compression loosely;
-		// an exact match against another login from the same allocation still holds.
-		const groups = value.split(':')
-		const head = groups.slice(0, 3).map(g => g === '' ? '0' : g)
-		while (head.length < 3) {
-			head.push('0')
+		const hextets = expandIpv6(value)
+		if (hextets === null || hextets.length < 3) {
+			return value
 		}
-		return `${head.join(':')}::/48`
+		// Canonical /48 = the first three hextets, each with leading zeros stripped.
+		const network = hextets.slice(0, 3).map(h => parseInt(h, 16).toString(16))
+		return `${network.join(':')}::/48`
 	}
 	return value
+}
+
+/**
+ * Expands an IPv6 address to its 8 hextets (as lower-case hex strings, leading
+ * zeros kept — the caller strips them). Handles a single `::` run. Returns null
+ * for anything that does not look like a valid IPv6 address so the caller can
+ * fall back to a raw compare rather than mint a bogus prefix.
+ */
+const expandIpv6 = (value: string): string[] | null => {
+	const parts = value.split('::')
+	if (parts.length > 2) {
+		return null
+	}
+	const head = parts[0] === '' ? [] : parts[0].split(':')
+	const tail = parts.length === 2 ? (parts[1] === '' ? [] : parts[1].split(':')) : []
+	const groups = parts.length === 2
+		? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail]
+		: head
+	if (parts.length === 2 ? groups.length > 8 : groups.length !== 8) {
+		return null
+	}
+	if (groups.some(g => !/^[0-9a-f]{1,4}$/.test(g))) {
+		return null
+	}
+	return groups
 }

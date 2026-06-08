@@ -269,9 +269,13 @@ class SignInManager {
 	}
 
 	private async sendUnusualLoginEmail(dbContext: DatabaseContext, person: PersonRow, geoCountry: string | null, ip: string | null): Promise<void> {
+		if (!person.email) {
+			// No address to notify (e.g. an IDP-only person) — nothing to send.
+			return
+		}
 		try {
 			await this.userMailer.sendUnusualLoginEmail(dbContext, {
-				email: person.email ?? '',
+				email: person.email,
 				geoCountry,
 				ipAddress: ip,
 			}, { projectId: null, variant: '' })
