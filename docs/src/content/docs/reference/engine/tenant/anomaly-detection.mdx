@@ -7,9 +7,19 @@ After a password (and any standing 2FA) is verified, but before a session is iss
 :::note[Available since 2.3]
 :::
 
+## Scope
+
+Scoring runs on the **password sign-in** (`signIn`) path only. This is deliberate: anomaly detection targets the classic username + password account — especially one with no second factor — where a leaked password is the whole attack. The other entry points are out of scope by design:
+
+- **IdP** (`signInIDP`) — the identity provider owns authentication (and its own anomaly/MFA policy); Contember only consumes the federated result.
+- **Passwordless** (`signInPasswordless`) — possession of the magic link already implies mailbox access.
+- **`createSessionToken`** — an admin minting a token carries the *admin's* client info, not the person's.
+
+These flows are **not scored**, but their successful logins **do** seed the baseline (see below), so they don't create blind spots for the password path that *is* scored. "Impossible travel" (geo + time) is also out of scope for v1.
+
 ## Signals (v1)
 
-Each successful sign-in is compared against the person's last *N* successful logins recorded in `person_auth_log`. Three signals contribute to a cumulative score:
+Each password sign-in is scored against the person's last *N* successful **interactive sign-ins** recorded in `person_auth_log` — password (`login`), IdP (`idp_login`), and passwordless (`passwordless_login`) all count toward this baseline, so a person who usually signs in via IdP or a magic link still has a baseline when they occasionally use their password. Three signals contribute to a cumulative score:
 
 | Signal | Weight | When it fires |
 |---|---|---|
@@ -56,8 +66,8 @@ With the shipped defaults (`emailThreshold: 1`, `stepUpThreshold: 3`): a new IP 
 ## What gets recorded
 
 - `person_auth_log.geo_country` and `person_auth_log.device_fingerprint` are stamped on **every** auth-log row (additive, nullable columns), so each sign-in builds the baseline for the next one.
-- When a login scores as unusual, an `unusual_login_detected` audit entry is written with the score and reasons in `event_data`.
-- When step-up is forced, an additional `step_up_required` audit entry is written.
+- When a login scores as unusual, an `unusual_login_detected` audit entry is written with the score and reasons in `event_data` (e.g. `{ "score": 3, "reasons": ["new_country"] }`).
+- When step-up is forced, the initial `OTP_REQUIRED` response records **both** an `unusual_login_detected` and a `step_up_required` entry (same `event_data`); the eventual successful retry is the normal `login` entry.
 
 ## Mail template
 
