@@ -116,10 +116,13 @@ export class Authenticator {
 			throw new HttpErrorResponse(400, `Invalid ${assumedIdentityId} header format`)
 		}
 		const trustForwarded = authResult.result.trustForwardedInfo && forwardedInfo !== undefined
-		// A03: the geo country is only ever exposed when this api key trusts
-		// forwarded info — the exact same gate as the forwarded IP/UA. An untrusted
-		// key (or a key that did not forward any info) yields no country.
-		const trustGeo = authResult.result.trustForwardedInfo === true && forwardedGeoCountry !== undefined
+		// A03: the geo country is only ever exposed under the exact same gate as the
+		// forwarded IP/UA — a trusted key that actually forwarded client info. This
+		// keeps the signals consistent: we never score a real client country against
+		// the proxy's own socket IP (which is what `clientIp` falls back to when no
+		// forwarded info was sent). An untrusted key, or one that forwarded nothing,
+		// yields no country.
+		const trustGeo = trustForwarded && forwardedGeoCountry !== undefined
 		return {
 			...authResult.result,
 			assumedIdentityId,
