@@ -82,10 +82,15 @@ export class LoginRiskAnalyzer {
 
 	/**
 	 * Pure scoring. Compares the current sign-in's signals against the set of prior
-	 * successful logins. A signal only fires when (a) the current value is known and
-	 * (b) it is absent from history. With no history (first-ever login or empty
-	 * window) nothing fires — there is no baseline to deviate from, so the login is
-	 * treated as known.
+	 * successful logins. A signal fires only when (a) the current value is known,
+	 * (b) a baseline for *that* signal exists in history — at least one prior login
+	 * recorded a non-null value for it — and (c) the current value is absent from
+	 * that baseline. With no history at all, or no baseline yet for a given signal
+	 * (e.g. the geo header or device fingerprint only started being collected when
+	 * the feature was enabled, so every prior row is null for it), that signal is
+	 * treated as known. This keeps the documented "no baseline to deviate from →
+	 * trusted" rule true per signal, so turning the feature on does not score every
+	 * returning user's first login as anomalous.
 	 */
 	score(current: LoginSignals, history: readonly PriorLogin[], config: Config['login']['anomalyDetection']): RiskAssessment {
 		const reasons: string[] = []
@@ -96,8 +101,8 @@ export class LoginRiskAnalyzer {
 		}
 
 		if (current.geoCountry !== null) {
-			const known = history.some(h => h.geoCountry !== null && h.geoCountry === current.geoCountry)
-			if (!known) {
+			const baseline = history.filter(h => h.geoCountry !== null)
+			if (baseline.length > 0 && !baseline.some(h => h.geoCountry === current.geoCountry)) {
 				total += RiskWeight.newCountry
 				reasons.push('new_country')
 			}
@@ -105,8 +110,8 @@ export class LoginRiskAnalyzer {
 
 		const currentFingerprint = current.deviceFingerprint
 		if (currentFingerprint !== null) {
-			const known = history.some(h => h.deviceFingerprint === currentFingerprint)
-			if (!known) {
+			const baseline = history.filter(h => h.deviceFingerprint !== null)
+			if (baseline.length > 0 && !baseline.some(h => h.deviceFingerprint === currentFingerprint)) {
 				total += RiskWeight.newDevice
 				reasons.push('new_device')
 			}
@@ -114,8 +119,8 @@ export class LoginRiskAnalyzer {
 
 		const currentPrefix = ipPrefix(current.ip)
 		if (currentPrefix !== null) {
-			const known = history.some(h => ipPrefix(h.ip) === currentPrefix)
-			if (!known) {
+			const baselinePrefixes = history.map(h => ipPrefix(h.ip)).filter((p): p is string => p !== null)
+			if (baselinePrefixes.length > 0 && !baselinePrefixes.includes(currentPrefix)) {
 				total += RiskWeight.newIpPrefix
 				reasons.push('new_ip_prefix')
 			}

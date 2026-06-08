@@ -27,7 +27,7 @@ Each password sign-in is scored against the person's last *N* successful **inter
 | New device fingerprint | **medium** (2) | A hash of the User-Agent not seen in history. |
 | New IP / IP-prefix | **low** (1) | The IP coarsened to a /24 (IPv4) or /48 (IPv6) prefix not seen in history. |
 
-A signal only fires when (a) the current value is known and (b) it is absent from the history. With **no history** (a person's first login, or an empty window) nothing fires — there is no baseline to deviate from, so the login is treated as known.
+A signal only fires when (a) the current value is known, (b) a baseline for **that** signal exists in history — at least one prior login recorded a non-null value for it — and (c) the current value is absent from that baseline. With **no history** (a person's first login, or an empty window) nothing fires — there is no baseline to deviate from, so the login is treated as known. The same holds **per signal**: when a signal has only just begun being collected (e.g. you configure the geo header at the same time you enable the feature, so every prior row has a null country), it stays silent until a baseline accumulates, rather than scoring every returning user's first login as a new country.
 
 :::note[No GeoIP database]
 Contember does **not** bundle MaxMind or any GeoIP DB. The country comes from a configurable trusted reverse-proxy header, read through the same trust gate as the forwarded IP/User-Agent — see [Trusted proxies and forwarded client info](/reference/engine/tenant/proxy-trust#forwarded-country-anomaly-detection). When no country is forwarded, the country signal simply never fires; the device and IP signals still work.

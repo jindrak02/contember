@@ -123,6 +123,34 @@ describe('LoginRiskAnalyzer.score', () => {
 		expect(result.action).toBe('stepUp')
 	})
 
+	test('a signal with no baseline in history does not fire (cold start)', () => {
+		// History exists, but no prior login ever recorded a country or a device
+		// fingerprint (those columns were null before the feature/geo header was
+		// turned on). With nothing to deviate from, neither signal may fire —
+		// otherwise enabling the feature would step-up every returning user's first
+		// login. Only the IP signal has a baseline here, and it matches → allow.
+		const history: PriorLogin[] = [
+			{ geoCountry: null, deviceFingerprint: null, ip: '10.0.0.5' },
+			{ geoCountry: null, deviceFingerprint: null, ip: '10.0.0.6' },
+		]
+		const result = analyzer.score({ geoCountry: 'US', deviceFingerprint: 'fp-new', ip: '10.0.0.9' }, history, policy())
+		expect(result.reasons).toEqual([])
+		expect(result.score).toBe(0)
+		expect(result.action).toBe('allow')
+	})
+
+	test('a signal fires once a baseline for it exists, even when other rows are null', () => {
+		// One prior login carries a country; the rest are null. A different current
+		// country is now genuinely new because there is a baseline to deviate from.
+		const history: PriorLogin[] = [
+			{ geoCountry: null, deviceFingerprint: 'fp-known', ip: '10.0.0.5' },
+			{ geoCountry: 'CZ', deviceFingerprint: null, ip: '10.0.0.6' },
+		]
+		const result = analyzer.score({ geoCountry: 'US', deviceFingerprint: 'fp-known', ip: '10.0.0.5' }, history, policy())
+		expect(result.reasons).toEqual(['new_country'])
+		expect(result.score).toBe(RiskWeight.newCountry)
+	})
+
 	test('a value known from ANY prior login does not fire', () => {
 		// country only ever seen on login A, device only on login B → both known.
 		const history = [
