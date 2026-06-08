@@ -13,6 +13,7 @@ import { getIdentityByIdSql } from './sql/getIdentityByIdSql.js'
 import { getLoginHistorySql } from './sql/loginHistorySql.js'
 import { getMailTemplateSql } from './sql/getMailTemplateSql.js'
 import { claimEmailOtpAttemptSql, consumeEmailOtpTokenSql, EMAIL_OTP_CODE, getLatestEmailOtpTokenSql, sendEmailOtpSql } from './sql/emailOtpSql.js'
+import { ExpectedQuery } from '@contember/database-tester'
 
 // Enabled anomaly policy (default thresholds): email >= 1, step-up >= 3.
 const anomalyConfig = getConfigSql({ login_anomaly_detection_enabled: true })
@@ -21,6 +22,15 @@ const KNOWN_UA = 'Mozilla/5.0 (Macintosh)'
 // device_fingerprint stored for a prior login from the same browser. The test
 // providers' `hash` returns Buffer.from(value.toString()); the analyzer hex-encodes it.
 const KNOWN_FINGERPRINT = Buffer.from(KNOWN_UA).toString('hex')
+
+// A non-empty client IP makes the per-IP rate limiter record a sliding-window event
+// (the limit is 0, so it short-circuits the count and only records). The empty-IP
+// tests above skip this; the IP-signal test below sets an IP, so it appears.
+const recordLoginRateLimitSql = (ip: string): ExpectedQuery => ({
+	sql: `insert into  "tenant"."rate_limit_event" ("id", "scope", "key_hash", "occurred_at") values  (?, ?, ?, ?)`,
+	parameters: [() => true, 'login_per_ip', Buffer.from(ip), (value: unknown) => value instanceof Date],
+	response: { rowCount: 1 },
+})
 
 test('anomaly off by default: a new country does not add any queries (baseline path unchanged)', async () => {
 	const email = 'john@doe.com'
@@ -236,6 +246,122 @@ test('anomaly on, step-up retry with a wrong code: INVALID_OTP_TOKEN, no session
 			type: 'login',
 			response: expect.objectContaining({ ok: false }),
 		},
+	})
+})
+
+test('anomaly on, new IP prefix only (low): the client IP flows into scoring → email, still signs in', async () => {
+	// Exercises the IP-prefix signal end-to-end (requestInfo.ip → LoginSignals.ip →
+	// score), which the other tests leave untested by using an empty IP. Same country
+	// + device as history, but a brand-new /24 → score 1 (new_ip_prefix) → email.
+	const email = 'john@doe.com'
+	const password = '123'
+	const identityId = testUuid(2)
+	const personId = testUuid(7)
+	const projectId = testUuid(10)
+	// The rate-limit record INSERT consumes the first generated uuid, so the session
+	// api key is the second (unlike the empty-IP tests where it is testUuid(1)).
+	const apiKeyId = testUuid(2)
+	const clientIp = '203.0.113.9'
+	await executeTenantTest({
+		query: signInMutation({ email, password }),
+		httpInfo: { ip: clientIp, userAgent: KNOWN_UA, geoCountry: 'CZ' },
+		executes: [
+			anomalyConfig,
+			recordLoginRateLimitSql(clientIp),
+			getNextLoginAttemptSql(email),
+			getPersonByEmailSql({ email, response: { personId, identityId, password, roles: [] } }),
+			getAuthPoliciesSql(),
+			// history IP is 10.0.0.5 (/24 = 10.0.0.0) → current 203.0.113.9 (/24 = 203.0.113.0)
+			// is a new prefix; country + device match → score 1 → email.
+			getLoginHistorySql({ personId, rows: [{ geoCountry: 'CZ', deviceFingerprint: KNOWN_FINGERPRINT, ip: '10.0.0.5' }] }),
+			getMailTemplateSql({ type: 'unusualLogin', projectId: null }),
+			getMailTemplateSql({ type: 'unusualLogin', projectId: null }),
+			anomalyConfig,
+			getIdentityByIdSql({ identityId }),
+			getAuthPoliciesSql(),
+			createSessionKeySql({ apiKeyId, identityId, ip: clientIp, userAgent: KNOWN_UA }),
+			getIdentityProjectsSql({ identityId, projectId }),
+			selectMembershipsSql({ identityId, projectId, membershipsResponse: [] }),
+		],
+		return: {
+			data: { signIn: { ok: true, errors: [], result: { token: '0000000000000000000000000000000000000000' } } },
+		},
+		sentMails: [{ subject: 'Unusual sign-in to your account' }],
+		expectedAuthLog: [
+			{ type: 'login', response: expect.objectContaining({ ok: true }) },
+			expect.objectContaining({
+				type: 'unusual_login_detected',
+				personId,
+				eventData: { score: 1, reasons: ['new_ip_prefix'] },
+				response: expect.objectContaining({ ok: true }),
+			}),
+		],
+	})
+})
+
+test('anomaly on, custom historySize flows into the baseline query limit', async () => {
+	// historySize is configurable; assert the override (3) reaches the SQL LIMIT.
+	const email = 'john@doe.com'
+	const password = '123'
+	const identityId = testUuid(2)
+	const personId = testUuid(7)
+	const projectId = testUuid(10)
+	const apiKeyId = testUuid(1)
+	const anomalyConfig3 = getConfigSql({ login_anomaly_detection_enabled: true, login_anomaly_history_size: 3 })
+	await executeTenantTest({
+		query: signInMutation({ email, password }),
+		httpInfo: { userAgent: KNOWN_UA, geoCountry: 'CZ' },
+		executes: [
+			anomalyConfig3,
+			getNextLoginAttemptSql(email),
+			getPersonByEmailSql({ email, response: { personId, identityId, password, roles: [] } }),
+			getAuthPoliciesSql(),
+			// limit 3, not the default 10. Same country + device → score 0 → clean.
+			getLoginHistorySql({ personId, limit: 3, rows: [{ geoCountry: 'CZ', deviceFingerprint: KNOWN_FINGERPRINT, ip: '10.0.0.5' }] }),
+			anomalyConfig3,
+			getIdentityByIdSql({ identityId }),
+			getAuthPoliciesSql(),
+			createSessionKeySql({ apiKeyId, identityId, userAgent: KNOWN_UA }),
+			getIdentityProjectsSql({ identityId, projectId }),
+			selectMembershipsSql({ identityId, projectId, membershipsResponse: [] }),
+		],
+		return: {
+			data: { signIn: { ok: true, errors: [], result: { token: '0000000000000000000000000000000000000000' } } },
+		},
+		expectedAuthLog: { type: 'login', response: expect.objectContaining({ ok: true }) },
+	})
+})
+
+test('anomaly on, historySize <= 0 is clamped to a limit of 1', async () => {
+	// A misconfigured historySize of 0 must not degrade to "no history" (which would
+	// trust every login as a first login); analyze() clamps with Math.max(1, ...).
+	const email = 'john@doe.com'
+	const password = '123'
+	const identityId = testUuid(2)
+	const personId = testUuid(7)
+	const projectId = testUuid(10)
+	const apiKeyId = testUuid(1)
+	const anomalyConfig0 = getConfigSql({ login_anomaly_detection_enabled: true, login_anomaly_history_size: 0 })
+	await executeTenantTest({
+		query: signInMutation({ email, password }),
+		httpInfo: { userAgent: KNOWN_UA, geoCountry: 'CZ' },
+		executes: [
+			anomalyConfig0,
+			getNextLoginAttemptSql(email),
+			getPersonByEmailSql({ email, response: { personId, identityId, password, roles: [] } }),
+			getAuthPoliciesSql(),
+			getLoginHistorySql({ personId, limit: 1, rows: [{ geoCountry: 'CZ', deviceFingerprint: KNOWN_FINGERPRINT, ip: '10.0.0.5' }] }),
+			anomalyConfig0,
+			getIdentityByIdSql({ identityId }),
+			getAuthPoliciesSql(),
+			createSessionKeySql({ apiKeyId, identityId, userAgent: KNOWN_UA }),
+			getIdentityProjectsSql({ identityId, projectId }),
+			selectMembershipsSql({ identityId, projectId, membershipsResponse: [] }),
+		],
+		return: {
+			data: { signIn: { ok: true, errors: [], result: { token: '0000000000000000000000000000000000000000' } } },
+		},
+		expectedAuthLog: { type: 'login', response: expect.objectContaining({ ok: true }) },
 	})
 })
 

@@ -48,8 +48,26 @@ describe('ipPrefix', () => {
 		expect(ipPrefix('2001:db8:abcd:1234::1')).toBe('2001:db8:abcd::/48')
 	})
 
+	test('IPv6 is canonicalized: case and leading zeros do not change the prefix', () => {
+		// Same /48 written upper-case / with leading zeros must map to one key, or the
+		// IP signal would falsely fire `new_ip_prefix` for a known network.
+		expect(ipPrefix('2001:DB8:ABCD::1')).toBe('2001:db8:abcd::/48')
+		expect(ipPrefix('2001:0db8:00ab::1')).toBe('2001:db8:ab::/48')
+		expect(ipPrefix('2001:0db8:00ab::1')).toBe(ipPrefix('2001:db8:ab:0:0:0:0:5'))
+	})
+
+	test('IPv6 :: compression is expanded consistently', () => {
+		// `2001:db8::1` and `2001:db8:0:0::5` are the same /48 → same key.
+		expect(ipPrefix('2001:db8::1')).toBe('2001:db8:0::/48')
+		expect(ipPrefix('2001:db8::1')).toBe(ipPrefix('2001:db8:0:0::5'))
+		// ...but a different third hextet is a different /48 → not collapsed.
+		expect(ipPrefix('2001:db8::1')).not.toBe(ipPrefix('2001:db8:1::1'))
+	})
+
 	test('unwraps IPv4-mapped IPv6', () => {
 		expect(ipPrefix('::ffff:203.0.113.42')).toBe('203.0.113.0/24')
+		// also the fully/partly expanded mapped form, not just the `::ffff:` shorthand.
+		expect(ipPrefix('0:0:0:0:0:ffff:203.0.113.42')).toBe('203.0.113.0/24')
 	})
 
 	test('returns null for empty/null', () => {

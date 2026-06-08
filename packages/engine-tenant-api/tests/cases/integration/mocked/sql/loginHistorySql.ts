@@ -9,16 +9,16 @@ export type PriorLoginRow = {
 
 /**
  * Mocks `LoginRiskAnalyzer.analyze`'s history lookup: the person's last N
- * successful `login` entries, newest first. Only runs when anomaly detection is
- * enabled in config.
+ * successful interactive sign-ins (password / IdP / passwordless), newest first.
+ * Only runs when anomaly detection is enabled in config.
  */
 export const getLoginHistorySql = (args: { personId: string; limit?: number; rows?: PriorLoginRow[] }): ExpectedQuery => ({
 	sql: SQL`select "person_auth_log"."geo_country", "person_auth_log"."device_fingerprint", "person_auth_log"."ip_address"
 		from "tenant"."person_auth_log"
-		where "person_auth_log"."person_id" = ? and "person_auth_log"."type" = ? and "person_auth_log"."success" = ?
+		where "person_auth_log"."person_id" = ? and "person_auth_log"."type" in (?, ?, ?) and "person_auth_log"."success" = ?
 		order by "person_auth_log"."created_at" desc
 		limit ${String(args.limit ?? 10)}`,
-	parameters: [args.personId, 'login', true],
+	parameters: [args.personId, 'login', 'idp_login', 'passwordless_login', true],
 	response: {
 		rows: (args.rows ?? []).map(row => ({
 			geo_country: row.geoCountry ?? null,
